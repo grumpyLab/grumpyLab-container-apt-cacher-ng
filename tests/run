@@ -110,6 +110,9 @@ podman exec "$name-limit" status | sed "s/^/       /"
 check "it says how full it is" bash -c "podman exec $name-limit status | grep -E '^size: 0[.][0-9] GB of 1 GB [(][0-9]+ %[)]'"
 check "and when it made room, and for whom" bash -c "podman exec $name-limit status | tr '\\n' ' ' | grep -E 'made room: 1 times in the last 30 days, 2 packages, 0[.]4 GB last fetched: the most recently fetched of them 4 days before last time: 20.*larger than 1 GB'"
 check "it is well with its own folder in there" podman exec "$name-limit" clean
+podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; rm -f *.deb; fallocate -l 1100M something-else; for n in 1 2 3; do clean --quick; done'
+check "with no package to delete it records nothing" bash -c "podman exec $name-limit status | tr '\\n' ' ' | grep -E 'size: 1[.]1 GB of 1 GB.*packages: 0 made room: 1 times'"
+podman exec "$name-limit" rm -f /var/cache/apt-cacher-ng/something-else
 podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
 check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1

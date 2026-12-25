@@ -45,15 +45,23 @@ make_room() {
     newest="${at%.*}"
     count=$((count + 1))
   done < <(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' -printf '%A@ %b %p\0' | sort -zn)
+  # Something else fills the folder or the disk. That is no sign of a limit that is too small, so it isn't recorded; and
+  # the start script asks every minute, so only the daily run says it.
+  if ((count == 0)); then
+    [[ "$QUICK" == yes ]] || echo "clean: $why, but there is no package to delete"
+    return 0
+  fi
   # When; how many; bytes; how many days ago the most recently fetched of them was fetched; why.
   mkdir -p "${MADE_ROOM%/*}" || true
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%FT%TZ)" "$count" "$gone" "$(((count > 0 ? $(date +%s) - newest : 0) / 86400))" "$why" >> "$MADE_ROOM" || true
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%FT%TZ)" "$count" "$gone" "$((($(date +%s) - newest) / 86400))" "$why" >> "$MADE_ROOM" || true
   echo "clean: $why, so the $count packages went that nobody had fetched for the longest time"
 }
 
+QUICK=no
+[[ "${1:-}" != --quick ]] || QUICK=yes
 make_room
 shorten_logs
-[[ "${1:-}" != --quick ]] || exit 0
+[[ "$QUICK" == no ]] || exit 0
 /usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
 # The program leaves a report of each run; only the newest is of use.
 ls -t "$LOGS"/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
