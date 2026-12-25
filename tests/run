@@ -103,7 +103,13 @@ check "it starts with a limit" cache "$name-limit" -e ACNG_MAX_GB=1
 podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; for n in 1 2 3 4 5; do fallocate -l 190M old$n.deb; touch -a -d "$n days ago" old$n.deb; done'
 check "below it nothing goes" podman exec "$name-limit" bash -c 'clean --quick; [ "$(ls /var/cache/apt-cacher-ng/old*.deb | wc -l)" = 5 ]'
 podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; fallocate -l 190M new.deb'
+podman exec "$name-limit" status | sed "s/^/       /"
+check "it never made room so far" bash -c "podman exec $name-limit status | grep -x 'made room: never'"
 check "above it the oldest go, until it is a tenth smaller" podman exec "$name-limit" bash -c 'clean --quick; cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ ! -e old4.deb ] && [ -e old3.deb ] && [ -e new.deb ]'
+podman exec "$name-limit" status | sed "s/^/       /"
+check "it says how full it is" bash -c "podman exec $name-limit status | grep -E '^size: 0[.][0-9] GB of 1 GB [(][0-9]+ %[)]'"
+check "and when it made room, and for whom" bash -c "podman exec $name-limit status | tr '\\n' ' ' | grep -E 'made room: 1 times in the last 30 days, 2 packages, 0[.]4 GB last fetched: the most recently fetched of them 4 days before last time: 20.*larger than 1 GB'"
+check "it is well with its own folder in there" podman exec "$name-limit" clean
 podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
 check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1

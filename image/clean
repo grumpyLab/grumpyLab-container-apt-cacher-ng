@@ -6,6 +6,8 @@
 set -euo pipefail
 CACHE=/var/cache/apt-cacher-ng
 LOGS=/run/acng/log
+# Each time that room was made, in the cache's own folder, so that a new container still knows. "status" reads it.
+MADE_ROOM="$CACHE/_image/made-room"
 LONG=$((8 * 1024 * 1024))
 KEEP=$((1024 * 1024))
 
@@ -26,7 +28,7 @@ shorten_logs() {
 # - the cache is larger than ACNG_MAX_GB: until it is a tenth below that;
 # - the disk has less than 5 % free (or 1 GiB, if that is less): until twice as much is free.
 make_room() {
-  local size free least held most missing=0 why="" used file count=0
+  local size free least held most missing=0 why="" used file at gone=0 newest=0 count=0
   if [[ "${ACNG_MAX_GB:-0}" != 0 ]]; then
     held="$(du -s -B1 "$CACHE" 2>/dev/null | cut -f1)" || true  # a file may go while it counts
     most=$((ACNG_MAX_GB * 1024 ** 3))
@@ -36,11 +38,16 @@ make_room() {
   least=$((size / 20 < 1024 ** 3 ? size / 20 : 1024 ** 3))
   if ((free < least && 2 * least - free > missing)); then missing=$((2 * least - free)) why="the disk was nearly full"; fi
   ((missing > 0)) || return 0
-  while ((missing > 0)) && IFS=' ' read -r -d '' _ used file; do
+  while ((missing > 0)) && IFS=' ' read -r -d '' at used file; do
     rm -f -- "$file" "$file.head"
     missing=$((missing - used * 512))
+    gone=$((gone + used * 512))
+    newest="${at%.*}"
     count=$((count + 1))
   done < <(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' -printf '%A@ %b %p\0' | sort -zn)
+  # When; how many; bytes; how many days ago the most recently fetched of them was fetched; why.
+  mkdir -p "${MADE_ROOM%/*}" || true
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%FT%TZ)" "$count" "$gone" "$(((count > 0 ? $(date +%s) - newest : 0) / 86400))" "$why" >> "$MADE_ROOM" || true
   echo "clean: $why, so the $count packages went that nobody had fetched for the longest time"
 }
 
@@ -50,4 +57,5 @@ shorten_logs
 /usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
 # The program leaves a report of each run; only the newest is of use.
 ls -t "$LOGS"/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
-echo "clean: done, the cache holds $(du -sh "$CACHE" 2>/dev/null | cut -f1)"
+if [[ -f "$MADE_ROOM" ]]; then tail -n 1000 "$MADE_ROOM" > "$MADE_ROOM.new" && mv "$MADE_ROOM.new" "$MADE_ROOM"; fi
+echo "clean: done; $(/usr/local/bin/status | head -1)"

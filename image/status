@@ -1,0 +1,32 @@
+#!/bin/bash
+# How full the cache is, and how often it had to make room. Reads only.
+#   podman exec <container> status
+# If packages have to go that somebody fetched only some days before, the cache is too small.
+set -euo pipefail
+export LC_ALL=C
+CACHE=/var/cache/apt-cacher-ng
+MADE_ROOM="$CACHE/_image/made-room"
+gb() { awk -v bytes="$1" 'BEGIN {printf "%.1f GB", bytes / 1024 ^ 3}'; }
+
+held="$(du -s -B1 "$CACHE" 2>/dev/null | cut -f1)" || true  # a file may go while it counts
+read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
+if [[ "${ACNG_MAX_GB:-0}" != 0 ]]; then
+  echo "size: $(gb "$held") of $ACNG_MAX_GB GB ($((held * 100 / (ACNG_MAX_GB * 1024 ** 3))) %)"
+else
+  echo "size: $(gb "$held"), no limit of its own"
+fi
+echo "disk: $(gb "$free") of $(gb "$size") free"
+echo "packages: $(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' | wc -l)"
+if [[ ! -s "$MADE_ROOM" ]]; then
+  echo "made room: never"
+  exit 0
+fi
+month="$(date -d '30 days ago' +%FT%TZ)"
+awk -F '\t' -v month="$month" '
+  {last = $0; if ($1 >= month) {times++; packages += $2; bytes += $3; if (youngest == "" || $4 < youngest) youngest = $4}}
+  END {
+    split(last, l, "\t")
+    printf "made room: %d times in the last 30 days, %d packages, %.1f GB\n", times, packages, bytes / 1024 ^ 3
+    if (times) printf "last fetched: the most recently fetched of them %d days before\n", youngest
+    printf "last time: %s, because %s\n", l[1], l[5]
+  }' "$MADE_ROOM"

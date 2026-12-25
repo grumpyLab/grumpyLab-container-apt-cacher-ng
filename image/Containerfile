@@ -18,7 +18,7 @@ RUN groupadd --gid 3142 apt-cacher-ng \
 
 # Debian's start page links to the program's report page; this one names only what a client needs.
 COPY userinfo.html /usr/lib/apt-cacher-ng/userinfo.html
-COPY start clean healthcheck /usr/local/bin/
+COPY start clean healthcheck status /usr/local/bin/
 
 USER 3142:3142
 VOLUME /var/cache/apt-cacher-ng
