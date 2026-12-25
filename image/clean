@@ -1,0 +1,44 @@
+#!/bin/bash
+# Removes files that no package list names any more, shortens the logs, and makes room on a disk that runs full.
+# The start script runs it daily; by hand:
+#   podman exec <container> clean
+# With --quick it does only the last two, which the start script asks for every minute.
+set -euo pipefail
+CACHE=/var/cache/apt-cacher-ng
+LOGS=/run/acng/log
+LONG=$((8 * 1024 * 1024))
+KEEP=$((1024 * 1024))
+
+shorten_logs() {
+  local log
+  for log in "$LOGS"/apt-cacher.{log,err,dbg}; do
+    [[ -f "$log" ]] && (($(stat -c %s "$log") > LONG)) || continue
+    tail -c "$KEEP" "$log" | tail -n +2 > "$log.end"  # whole lines
+    cat "$log.end" > "$log"                           # the same file, because the program keeps it open
+    rm -f "$log.end"
+  done
+}
+
+# With less than 5 % free (or 1 GiB, if that is less), packages go until twice as much is free: first those that
+# nobody has fetched for the longest time. Whoever asks for one again gets it fetched again.
+make_room() {
+  local size free least missing=0 used file count=0
+  read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
+  least=$((size / 20 < 1024 ** 3 ? size / 20 : 1024 ** 3))
+  ((free < least)) || return 0
+  missing=$((2 * least - free))
+  while ((missing > 0)) && IFS=' ' read -r -d '' _ used file; do
+    rm -f -- "$file" "$file.head"
+    missing=$((missing - used * 512))
+    count=$((count + 1))
+  done < <(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' -printf '%A@ %b %p\0' | sort -zn)
+  echo "clean: the disk was nearly full, so the $count packages went that nobody had fetched for the longest time"
+}
+
+shorten_logs
+make_room
+[[ "${1:-}" != --quick ]] || exit 0
+/usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
+# The program leaves a report of each run; only the newest is of use.
+ls -t "$LOGS"/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
+echo "clean: done, the cache holds $(du -sh "$CACHE" 2>/dev/null | cut -f1)"

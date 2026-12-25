@@ -1,0 +1,11 @@
+#!/bin/bash
+# Asks the cache itself for its start page, and looks whether its disk is full. Needs no internet, and says nothing
+# about the upstream servers.
+set -euo pipefail
+exec 3<>/dev/tcp/127.0.0.1/3142
+printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+grep -q "Package cache" <&3
+read -r size free < <(df -B1 --output=size,avail /var/cache/apt-cacher-ng | tail -1)
+# 1 %, or 200 MiB if that is less. The start script makes room long before that, if packages are what fills the disk.
+least=$((size / 100 < 200 * 1024 ** 2 ? size / 100 : 200 * 1024 ** 2))
+((free >= least)) || { echo "healthcheck: the cache's disk is full ($((free / 1024 ** 2)) MiB free)" >&2; exit 1; }

@@ -1,0 +1,83 @@
+#!/bin/bash
+# Writes the settings, starts the cache, and cleans it once a day. Everything it writes is in /run/acng, for the
+# cache's account alone; the image itself stays as it is.
+#
+#   ACNG_NETWORKS     who may use the cache: IPv4 networks or addresses, with spaces between them. Without it, only
+#                     the machine itself (127.0.0.1)
+#   ACNG_REPORT_PAGE  1 opens the program's own web pages to those clients. Without it nobody reaches them
+#   ACNG_CLEAN_HOUR   the hour (0-23, the container's time) of the daily clean-up; 4 without it; "never" for none
+#   /etc/acng/*.conf  the upstream lists and any other setting of apt-cacher-ng, in its own words
+set -euo pipefail
+
+CONF=/run/acng/conf
+stop() { echo "start: $*" >&2; exit 64; }
+
+[[ -w /run/acng ]] || stop "/run/acng must be a writable, private folder: --tmpfs /run/acng:rw,size=64m,mode=0700,U (Podman)"
+[[ -w /var/cache/apt-cacher-ng ]] || stop "the cache /var/cache/apt-cacher-ng isn't writable for account $(id -u)"
+
+number='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+allowed="127.0.0.1"
+for network in ${ACNG_NETWORKS:-}; do
+  [[ "$network" =~ ^$number(\.$number){3}(/(3[0-2]|[12]?[0-9]))?$ ]] || stop "ACNG_NETWORKS: '$network' is no IPv4 network or address"
+  [[ "$network" != */0 ]] || stop "ACNG_NETWORKS: $network is everybody"
+  if [[ "$network" == */* ]]; then
+    # With an address inside the network in front, the program would let nobody in, and not say so.
+    IFS=./ read -r a b c d bits <<< "$network"
+    address=$(((a << 24) + (b << 16) + (c << 8) + d))
+    first=$((address & (0xffffffff << (32 - bits)) & 0xffffffff))
+    ((address == first)) || stop "ACNG_NETWORKS: $network is an address in a network; write $((first >> 24)).$((first >> 16 & 255)).$((first >> 8 & 255)).$((first & 255))/$bits for the network, or $a.$b.$c.$d for the one machine"
+  fi
+  allowed+=" $network"
+done
+hour="${ACNG_CLEAN_HOUR:-4}"
+[[ "$hour" == never || "$hour" =~ ^(1?[0-9]|2[0-3])$ ]] || stop "ACNG_CLEAN_HOUR: '$hour' is no hour from 0 to 23, nor never"
+case "${ACNG_REPORT_PAGE:-}" in
+  "" | 0) page="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n').html" ;;  # nobody can guess it; the clean-up needs one
+  1) page=acng-report.html ;;
+  *) stop "ACNG_REPORT_PAGE: use 1, or leave it out" ;;
+esac
+
+umask 077
+rm -rf "$CONF"
+mkdir -p "$CONF"
+shopt -s nullglob
+own=(/etc/acng/*.conf)
+((${#own[@]})) && cp -- "${own[@]}" "$CONF"/
+# apt-cacher-ng reads the files by name, and the last word on a setting counts.
+[[ ! -e "$CONF/zz-image.conf" ]] || stop "/etc/acng/zz-image.conf: this name is taken"
+if grep -lE '^\s*(UseWrap|SocketPath|ReportPage|CacheDir|LogDir|ForeGround)\s*[:=]' /dev/null "$CONF"/*.conf >/dev/null 2>&1; then
+  stop "/etc/acng: UseWrap, SocketPath, ReportPage, CacheDir, LogDir and ForeGround are the image's own"
+fi
+grep -qsE '^\s*Remap-' /dev/null "$CONF"/*.conf || echo "start: no upstream list in /etc/acng, so nothing can be fetched yet (README)" >&2
+# Only what a list names is fetched, unless the settings say otherwise. No connection is passed through by default.
+printf 'ForceManaged: 1\n' > "$CONF/00-image.conf"
+cat > "$CONF/zz-image.conf" <<END
+CacheDir: /var/cache/apt-cacher-ng
+LogDir: /run/acng/log
+SupportDir: /usr/lib/apt-cacher-ng
+SocketPath: /run/acng/socket
+ReportPage: $page
+UseWrap: 1
+END
+mkdir -p /run/acng/log
+echo "apt-cacher-ng: $allowed" > /run/acng/hosts.allow
+echo "apt-cacher-ng: ALL" > /run/acng/hosts.deny
+
+echo "start: apt-cacher-ng $(cat /usr/share/apt-cacher-ng-version) serves $allowed"
+
+# Every minute: shortens the log, which is in memory, and makes room on a full disk. Cleans when the hour comes.
+# It ends with the container.
+(
+  cleaned=""
+  while sleep 60; do
+    /usr/local/bin/clean --quick || true
+    if [[ "$(date +%-H)" == "$hour" && "$(date +%F)" != "$cleaned" ]]; then
+      cleaned="$(date +%F)"
+      /usr/local/bin/clean || echo "start: the clean-up failed; the next one is tomorrow" >&2
+    fi
+  done
+) &
+
+# In this script's place, so that a stop reaches the cache itself: with no-new-privileges, AppArmor keeps this
+# script from passing it on.
+exec /usr/sbin/apt-cacher-ng -c "$CONF" ForeGround=1

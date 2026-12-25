@@ -1,0 +1,19 @@
+#!/bin/bash
+# Fails when the image has a known hole of high or critical severity that already has a fix. Needs root, Podman and
+# the internet, for the scanner's own list of holes. A hole without a fix is not counted: no new build would close it.
+#   sudo tests/scan IMAGE
+set -euo pipefail
+image="${1:?the image to scan}"
+scanner=docker.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+folder="$(mktemp -d -p /var/tmp)"  # on disk: /tmp may be in memory
+trap 'rm -rf "$folder"' EXIT
+mkdir "$folder/image" "$folder/db"
+podman save -q --format docker-archive -o "$folder/image/image.tar" "$image"
+# The scanner has an account without rights, and downloads a list of over a gigabyte.
+chmod 0755 "$folder" "$folder/image"
+chmod 0644 "$folder/image/image.tar"
+chmod 1777 "$folder/db"
+# It sees the image as a file and nothing else of this machine.
+podman run --rm --cap-drop all --security-opt no-new-privileges --tmpfs /tmp -e GRYPE_DB_CACHE_DIR=/db \
+  -v "$folder/image:/scan:ro" -v "$folder/db:/db" "$scanner" docker-archive:/scan/image.tar --only-fixed --fail-on high
+echo "no serious known hole that has a fix"
