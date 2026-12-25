@@ -12,6 +12,8 @@ ContainerName=apt-cacher-ng
 PublishPort=3142:3142
 # Who may use it.
 Environment=ACNG_NETWORKS=192.0.2.0/24
+# The cache's largest size, in GB.
+Environment=ACNG_MAX_GB=15
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true

@@ -9,34 +9,43 @@ LOGS=/run/acng/log
 LONG=$((8 * 1024 * 1024))
 KEEP=$((1024 * 1024))
 
+# The end goes to /tmp first: the log's own memory may be completely full.
 shorten_logs() {
-  local log
+  local log end
   for log in "$LOGS"/apt-cacher.{log,err,dbg}; do
     [[ -f "$log" ]] && (($(stat -c %s "$log") > LONG)) || continue
-    tail -c "$KEEP" "$log" | tail -n +2 > "$log.end"  # whole lines
-    cat "$log.end" > "$log"                           # the same file, because the program keeps it open
-    rm -f "$log.end"
+    end="$(mktemp)"
+    tail -c "$KEEP" "$log" | tail -n +2 > "$end"  # whole lines
+    cat "$end" > "$log"                           # the same file, because the program keeps it open
+    rm -f "$end"
   done
 }
 
-# With less than 5 % free (or 1 GiB, if that is less), packages go until twice as much is free: first those that
-# nobody has fetched for the longest time. Whoever asks for one again gets it fetched again.
+# Packages go in two cases, first those that nobody has fetched for the longest time (whoever asks for one again gets
+# it fetched again):
+# - the cache is larger than ACNG_MAX_GB: until it is a tenth below that;
+# - the disk has less than 5 % free (or 1 GiB, if that is less): until twice as much is free.
 make_room() {
-  local size free least missing=0 used file count=0
+  local size free least held most missing=0 why="" used file count=0
+  if [[ "${ACNG_MAX_GB:-0}" != 0 ]]; then
+    held="$(du -s -B1 "$CACHE" 2>/dev/null | cut -f1)" || true  # a file may go while it counts
+    most=$((ACNG_MAX_GB * 1024 ** 3))
+    if ((held > most)); then missing=$((held - most * 9 / 10)) why="the cache was larger than $ACNG_MAX_GB GB"; fi
+  fi
   read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
   least=$((size / 20 < 1024 ** 3 ? size / 20 : 1024 ** 3))
-  ((free < least)) || return 0
-  missing=$((2 * least - free))
+  if ((free < least && 2 * least - free > missing)); then missing=$((2 * least - free)) why="the disk was nearly full"; fi
+  ((missing > 0)) || return 0
   while ((missing > 0)) && IFS=' ' read -r -d '' _ used file; do
     rm -f -- "$file" "$file.head"
     missing=$((missing - used * 512))
     count=$((count + 1))
   done < <(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' -printf '%A@ %b %p\0' | sort -zn)
-  echo "clean: the disk was nearly full, so the $count packages went that nobody had fetched for the longest time"
+  echo "clean: $why, so the $count packages went that nobody had fetched for the longest time"
 }
 
-shorten_logs
 make_room
+shorten_logs
 [[ "${1:-}" != --quick ]] || exit 0
 /usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
 # The program leaves a report of each run; only the newest is of use.

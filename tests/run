@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -98,9 +98,17 @@ check "the clean-up makes room" podman exec "$name-small" clean --quick
 check "of the oldest packages only" podman exec "$name-small" bash -c 'cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ -e old1.deb ]'
 check "then it is well again" podman exec "$name-small" healthcheck
 check "and serves something new" code in 10.231.1.4 /debian/dists/trixie/Release 200
+# --- its own limit: 1 GB, with files that take their space without being written
+check "it starts with a limit" cache "$name-limit" -e ACNG_MAX_GB=1
+podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; for n in 1 2 3 4 5; do fallocate -l 190M old$n.deb; touch -a -d "$n days ago" old$n.deb; done'
+check "below it nothing goes" podman exec "$name-limit" bash -c 'clean --quick; [ "$(ls /var/cache/apt-cacher-ng/old*.deb | wc -l)" = 5 ]'
+podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; fallocate -l 190M new.deb'
+check "above it the oldest go, until it is a tenth smaller" podman exec "$name-limit" bash -c 'clean --quick; cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ ! -e old4.deb ] && [ -e old3.deb ] && [ -e new.deb ]'
+podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
+check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
-for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_REPORT_PAGE=yes; do
+for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_REPORT_PAGE=yes; do
   podman run --rm --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
   if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
 done
