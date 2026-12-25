@@ -27,7 +27,7 @@ To start it with the machine, take [`examples/apt-cacher-ng.container`](examples
 
 | Setting | Without it | Meaning |
 |---|---|---|
-| `ACNG_NETWORKS` | only the container itself | Who may use the cache: IPv4 networks or addresses, with spaces between them. `0.0.0.0/0` is refused |
+| `ACNG_NETWORKS` | only the container itself | Who may use the cache: IPv4 networks or addresses, with spaces between them. `0.0.0.0/0` is refused, and so is an address with a network's length (`192.0.2.5/24`) |
 | `/etc/acng/*.conf` | nothing can be fetched | The repositories it may fetch from, and any other setting in apt-cacher-ng's own words ([example with an explanation](examples/upstreams.conf)) |
 | `ACNG_CLEAN_HOUR` | `4` | The hour of the daily clean-up, in the container's time (UTC); `never` for none |
 | `ACNG_REPORT_PAGE` | closed | `1` opens the program's own web pages to the networks above |
@@ -64,7 +64,11 @@ Debian and Ubuntu can also keep their own addresses and name the cache as their 
 
 ## Look after it
 
-- **Is it well?** `podman exec apt-cacher-ng healthcheck` asks the cache itself. It says nothing about the servers behind it.
+- **Is it well?** `podman exec apt-cacher-ng healthcheck` asks the cache itself, and fails when its disk is full. It says nothing about the servers behind it.
+- **How much space:** nothing limits the cache's size, so plan 20 GB for a few distributions (an estimate), better on a disk of its own.
+- **When the disk runs full,** the cache makes room within a minute: below 5 % free (at most 1 GiB) it deletes the packages that nobody has fetched for the longest time, until twice that is free. If something else fills the disk, that empties the cache and doesn't help; then the health check fails.
+- **What clients see until then:** a download that breaks off, then error 500 for everything new. Nobody got a damaged package that looked complete, and what is in the cache is still served. Tried with a volume of 80 MB.
+- **The log** is in memory, in `/run/acng/log`. From 8 MB on it is cut to its last megabyte.
 - **Error 503 after an outage:** when a server's name couldn't be looked up, the program refuses that server for up to a minute more. Then it works again by itself.
 - **Clean it now:** `podman exec apt-cacher-ng clean`. By itself it does that once a day: files that no package list names any more go.
 - **Go back to an older image:** start the container with the older tag and digest. The cache can stay; if in doubt, delete its volume, and everything is fetched again.

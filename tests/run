@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default"; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -28,9 +28,17 @@ check "it starts with a read-only root and without added rights" cache "$name" \
 client() { podman run --rm --network "$name-$1" "${@:3}" "$2" bash -euc "$(cat)"; }
 code() { client "$1" docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$2/3142; printf 'GET $3 HTTP/1.0\r\nHost: x\r\n\r\n' >&3; read -r _ status _ <&3; [ \"\$status\" = $4 ]"; }
 
+# Connects, asks, and gets no answer with 200: a connection that fails doesn't count as refused.
+refused() { client "$1" docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$2/3142; printf 'GET /debian/dists/trixie/InRelease HTTP/1.0\r\nHost: x\r\n\r\n' >&3 || true; status=none; read -r _ status _ <&3 || true; echo \"answer: \$status\"; [ \"\$status\" != 200 ]"; }
+
 # --- who, and what
 check "a network that is named gets packages" code in $in /debian/dists/trixie/InRelease 200
-check "one that isn't gets nothing" bash -c "! $(declare -f client code); name=$name; ! code out $out /debian/dists/trixie/InRelease 200"
+# The same machine, by the same way: refused as long as its network isn't named, and served once it is.
+check "one that isn't can connect" client out docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$out/3142"
+check "but gets nothing" refused out $out
+check "with both networks named" cache "$name-both" --network "$name-out:ip=10.231.2.3" -e "ACNG_NETWORKS=10.231.1.0/24 10.231.2.0/24"
+check "the same machine gets packages" code out 10.231.2.3 /debian/dists/trixie/InRelease 200
+podman rm -f -t 0 "$name-both" >/dev/null
 for page in /acng-report.html /html/ /acng-doc/html/index.html; do check "the page $page is closed" code in $in "$page" 403; done
 check "its start page doesn't lead to them" client in docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$in/3142; printf 'GET / HTTP/1.0\r\nHost: x\r\n\r\n' >&3; ! grep -q 'href' <&3"
 check "a server that no list names is refused" code in $in http://www.example.com/ 403
@@ -65,12 +73,34 @@ apt-get update -q; apt-get install -y -q proxmox-archive-keyring"
 # --- its keeper's side
 check "the clean-up runs" podman exec "$name" clean
 check "it still serves afterwards" code in $in /debian/dists/trixie/InRelease 200
+podman exec "$name" bash -c 'yes "a line of a log that grows" | head -c 20000000 >> /run/acng/log/apt-cacher.log; clean --quick'
+size="$(podman exec "$name" stat -c %s /run/acng/log/apt-cacher.log)"
+if ((size > 500000 && size < 2000000)); then say ok "a long log is shortened"; else say FAILED "the log has ${size:-no} bytes"; fi
+check "and the program goes on writing it" bash -c "$(declare -f client code); name=$name; code in $in /debian/dists/trixie/Release 200 && podman exec $name tail -n 3 /run/acng/log/apt-cacher.log | grep Release"
 check "the cache outlives the container" bash -c "podman rm -f -t 10 $name >/dev/null && podman run --rm -v $name:/c --user 0 --entrypoint find $image /c -name '*.deb' | grep -q ."
 check "without a network it serves only itself" cache "$name-default" --network "$name-in:ip=10.231.1.3"
-check "and nobody else" bash -c "! $(declare -f client code); name=$name; ! code in 10.231.1.3 /debian/dists/trixie/InRelease 200"
+check "and nobody else" refused in 10.231.1.3
+check "a start without a list and with an open input doesn't hang" bash -c "sleep 30 | timeout 20 podman run --rm -i --name $name-open --entrypoint bash --tmpfs /run/acng:rw,size=64m,mode=0700,U $image -c 'start & for i in {1..20}; do healthcheck 2>/dev/null && exit 0; sleep 0.5; done; exit 1'"
+
+# --- a disk that is full
+small="$(mktemp -d)"
+truncate -s 80M "$small/disk"
+mkfs.ext4 -q -m 0 "$small/disk"
+mkdir "$small/cache"
+mount -o loop "$small/disk" "$small/cache"
+chown 3142:3142 "$small/cache"
+check "it starts on a small disk" cache "$name-small" --network "$name-in:ip=10.231.1.4" -e ACNG_NETWORKS=10.231.1.0/24 -v "$small/cache:/var/cache/apt-cacher-ng"
+check "it serves" code in 10.231.1.4 /debian/dists/trixie/InRelease 200
+for n in 1 2 3 4 5; do podman exec "$name-small" bash -c "head -c 12000000 /dev/zero > /var/cache/apt-cacher-ng/old$n.deb; touch -a -d '$n days ago' /var/cache/apt-cacher-ng/old$n.deb"; done
+podman exec "$name-small" bash -c 'cat /dev/zero > /var/cache/apt-cacher-ng/rest' 2>/dev/null
+check "a full disk fails the health check" bash -c "! podman exec $name-small healthcheck 2>&1 | grep 'disk is full' >/dev/null || exit 0; exit 1"
+check "the clean-up makes room" podman exec "$name-small" clean --quick
+check "of the oldest packages only" podman exec "$name-small" bash -c 'cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ -e old1.deb ]'
+check "then it is well again" podman exec "$name-small" healthcheck
+check "and serves something new" code in 10.231.1.4 /debian/dists/trixie/Release 200
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
-for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_CLEAN_HOUR=25 ACNG_REPORT_PAGE=yes; do
+for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_REPORT_PAGE=yes; do
   podman run --rm --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
   if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
 done

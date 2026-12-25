@@ -65,11 +65,12 @@ echo "apt-cacher-ng: ALL" > /run/acng/hosts.deny
 
 echo "start: apt-cacher-ng $(cat /usr/share/apt-cacher-ng-version) serves $allowed"
 
-# Shortens the log when it grows, because it is in memory, and cleans when the hour comes. It ends with the container.
+# Every minute: shortens the log, which is in memory, and makes room on a full disk. Cleans when the hour comes.
+# It ends with the container.
 (
   cleaned=""
   while sleep 60; do
-    /usr/local/bin/clean --log-only || true
+    /usr/local/bin/clean --quick || true
     if [[ "$(date +%-H)" == "$hour" && "$(date +%F)" != "$cleaned" ]]; then
       cleaned="$(date +%F)"
       /usr/local/bin/clean || echo "start: the clean-up failed; the next one is tomorrow" >&2
