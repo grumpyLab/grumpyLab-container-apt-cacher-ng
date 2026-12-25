@@ -1,0 +1,8 @@
+#!/bin/bash
+# Removes files that no package list names any more. The start script runs it daily; by hand:
+#   podman exec <container> clean
+set -euo pipefail
+/usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
+# The program leaves a report of each run; only the newest is of use.
+ls -t /run/acng/log/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
+echo "clean: done, the cache holds $(du -sh /var/cache/apt-cacher-ng 2>/dev/null | cut -f1)"

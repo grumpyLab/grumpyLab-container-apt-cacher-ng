@@ -1,0 +1,28 @@
+# For systemd, through Podman: /etc/containers/systemd/apt-cacher-ng.container, then
+#   systemctl daemon-reload && systemctl start apt-cacher-ng
+[Unit]
+Description=Package cache (apt-cacher-ng)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+# The newest digest is on the package's page. Write the one you tried, not "latest".
+Image=ghcr.io/grumpylab/apt-cacher-ng:<tag>@sha256:<digest>
+ContainerName=apt-cacher-ng
+PublishPort=3142:3142
+# Who may use it.
+Environment=ACNG_NETWORKS=192.0.2.0/24
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Tmpfs=/run/acng:rw,mode=0700,U
+Tmpfs=/tmp
+Volume=apt-cacher-ng:/var/cache/apt-cacher-ng
+Volume=/etc/apt-cacher-ng/upstreams.conf:/etc/acng/upstreams.conf:ro
+HealthCmd=/usr/local/bin/healthcheck
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

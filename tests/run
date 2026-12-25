@@ -1,0 +1,78 @@
+#!/bin/bash
+# Runs the image as the README says, and checks what it promises, with real clients. Needs root, Podman and the
+# internet; removes what it made.
+#   sudo tests/run IMAGE
+set -uo pipefail
+image="${1:?the image to test}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+name=acng-test
+failed=0
+say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
+check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
+cleanup() { podman rm -f -t 5 "$name" "$name-default"; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
+trap cleanup EXIT
+cleanup
+
+podman network create --subnet 10.231.1.0/24 "$name-in" >/dev/null
+podman network create --subnet 10.231.2.0/24 "$name-out" >/dev/null
+cache() {  # NAME, more options...
+  local called="$1"; shift
+  podman run -d --name "$called" --read-only --cap-drop all --security-opt no-new-privileges \
+    --tmpfs /run/acng:rw,mode=0700,U --tmpfs /tmp -v "$here/examples/upstreams.conf:/etc/acng/upstreams.conf:ro" "$@" "$image" >/dev/null
+  for _ in {1..20}; do podman exec "$called" healthcheck 2>/dev/null && return; sleep 0.5; done
+  podman logs "$called"; return 1
+}
+in=10.231.1.2 out=10.231.2.2
+check "it starts with a read-only root and without added rights" cache "$name" \
+  --network "$name-in:ip=$in" --network "$name-out:ip=$out" -e ACNG_NETWORKS=10.231.1.0/24 -v "$name:/var/cache/apt-cacher-ng"
+client() { podman run --rm --network "$name-$1" "${@:3}" "$2" bash -euc "$(cat)"; }
+code() { client "$1" docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$2/3142; printf 'GET $3 HTTP/1.0\r\nHost: x\r\n\r\n' >&3; read -r _ status _ <&3; [ \"\$status\" = $4 ]"; }
+
+# --- who, and what
+check "a network that is named gets packages" code in $in /debian/dists/trixie/InRelease 200
+check "one that isn't gets nothing" bash -c "! $(declare -f client code); name=$name; ! code out $out /debian/dists/trixie/InRelease 200"
+for page in /acng-report.html /html/ /acng-doc/html/index.html; do check "the page $page is closed" code in $in "$page" 403; done
+check "its start page doesn't lead to them" client in docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$in/3142; printf 'GET / HTTP/1.0\r\nHost: x\r\n\r\n' >&3; ! grep -q 'href' <&3"
+check "a server that no list names is refused" code in $in http://www.example.com/ 403
+check "no connection is passed through" client in docker.io/library/debian:trixie-slim <<< "exec 3<>/dev/tcp/$in/3142; printf 'CONNECT deb.debian.org:443 HTTP/1.0\r\n\r\n' >&3; ! read -r _ status _ <&3 || [ \"\$status\" != 200 ]"
+
+# --- real clients: each twice, the second time from the cache. In the log, I is what came in from outside.
+apt='printf "%s\n" "$LIST" > /etc/apt/sources.list; rm -rf /etc/apt/sources.list.d/*; apt-get update -q; apt-get install -y -q --no-install-recommends "$PACKAGE"'
+fetched() { podman exec "$name" cat /run/acng/log/apt-cacher.log | awk -F'|' -v e="$1" '$2=="I" && $0 ~ e {n++} END {print n+0}'; }
+twice() {  # WHAT, IMAGE, PACKAGE FILE'S ENDING, LIST, PACKAGE; the commands come in
+  local what="$1" with="$2" ending="$3" commands before after; commands="$(cat)"
+  check "$what: installs through the cache" client in "$with" -e LIST="$4" -e PACKAGE="$5" <<< "$commands"
+  before="$(fetched "$ending")"
+  check "$what: a second time" client in "$with" -e LIST="$4" -e PACKAGE="$5" <<< "$commands"
+  after="$(fetched "$ending")"
+  if ((before > 0 && before == after)); then say ok "$what: the second time its packages came from the cache"; else say FAILED "$what: packages from outside: $before, then $after"; fi
+}
+twice Debian docker.io/library/debian:trixie-slim 'debian/pool.*[.]deb' \
+  "deb http://$in:3142/debian trixie main
+deb http://$in:3142/debian-security trixie-security main" hello <<< "$apt"
+twice Ubuntu docker.io/library/ubuntu:24.04 'ubuntu.*[.]deb' \
+  "deb http://$in:3142/ubuntu noble main
+deb http://$in:3142/ubuntu-security noble-security main" hello <<< "$apt"
+twice "Rocky Linux" docker.io/library/rockylinux:9 'rocky.*[.]rpm' x tree <<< "rm -f /etc/yum.repos.d/*; printf '[baseos]\nname=BaseOS\nbaseurl=http://$in:3142/rocky/9/BaseOS/x86_64/os/\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9\n' > /etc/yum.repos.d/cache.repo; dnf -y -q install tree; tree --version"
+check "Debian with the cache as its proxy" client in docker.io/library/debian:trixie-slim \
+  <<< "printf 'Acquire::http::Proxy \"http://$in:3142\";\n' > /etc/apt/apt.conf.d/proxy; printf 'deb http://deb.debian.org/debian trixie main\n' > /etc/apt/sources.list; rm -rf /etc/apt/sources.list.d/*; apt-get update -q; apt-get install -y -q hello"
+# Proxmox VE's own packages. Its signing key comes from its server, over https, before the cache is used.
+twice "Proxmox VE's repository" docker.io/library/debian:trixie-slim 'proxmox/.*[.]deb' x proxmox-archive-keyring <<< "apt-get update -q >/dev/null; apt-get install -y -q ca-certificates curl >/dev/null
+curl -fsS https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg -o /usr/share/keyrings/pve.gpg
+rm -rf /etc/apt/sources.list.d/*; echo 'deb [signed-by=/usr/share/keyrings/pve.gpg] http://$in:3142/proxmox/pve trixie pve-no-subscription' > /etc/apt/sources.list
+apt-get update -q; apt-get install -y -q proxmox-archive-keyring"
+
+# --- its keeper's side
+check "the clean-up runs" podman exec "$name" clean
+check "it still serves afterwards" code in $in /debian/dists/trixie/InRelease 200
+check "the cache outlives the container" bash -c "podman rm -f -t 10 $name >/dev/null && podman run --rm -v $name:/c --user 0 --entrypoint find $image /c -name '*.deb' | grep -q ."
+check "without a network it serves only itself" cache "$name-default" --network "$name-in:ip=10.231.1.3"
+check "and nobody else" bash -c "! $(declare -f client code); name=$name; ! code in 10.231.1.3 /debian/dists/trixie/InRelease 200"
+started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
+if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
+for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_CLEAN_HOUR=25 ACNG_REPORT_PAGE=yes; do
+  podman run --rm --read-only --tmpfs /run/acng:rw,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
+  if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
+done
+((failed)) && echo "FAILED" || echo "everything passed"
+exit "$failed"
