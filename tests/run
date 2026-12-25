@@ -18,7 +18,7 @@ podman network create --subnet 10.231.2.0/24 "$name-out" >/dev/null
 cache() {  # NAME, more options...
   local called="$1"; shift
   podman run -d --name "$called" --read-only --cap-drop all --security-opt no-new-privileges \
-    --tmpfs /run/acng:rw,mode=0700,U --tmpfs /tmp -v "$here/examples/upstreams.conf:/etc/acng/upstreams.conf:ro" "$@" "$image" >/dev/null
+    --tmpfs /run/acng:rw,size=64m,mode=0700,U --tmpfs /tmp -v "$here/examples/upstreams.conf:/etc/acng/upstreams.conf:ro" "$@" "$image" >/dev/null
   for _ in {1..20}; do podman exec "$called" healthcheck 2>/dev/null && return; sleep 0.5; done
   podman logs "$called"; return 1
 }
@@ -71,7 +71,7 @@ check "and nobody else" bash -c "! $(declare -f client code); name=$name; ! code
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
 for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_CLEAN_HOUR=25 ACNG_REPORT_PAGE=yes; do
-  podman run --rm --read-only --tmpfs /run/acng:rw,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
+  podman run --rm --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
   if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
 done
 ((failed)) && echo "FAILED" || echo "everything passed"

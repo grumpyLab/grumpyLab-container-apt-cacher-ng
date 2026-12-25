@@ -17,7 +17,7 @@ curl -fsSLo upstreams.conf https://raw.githubusercontent.com/grumpyLab/grumpyLab
 podman run -d --name apt-cacher-ng -p 3142:3142 \
   -e ACNG_NETWORKS="192.0.2.0/24" \
   --read-only --cap-drop all --security-opt no-new-privileges \
-  --tmpfs /run/acng:rw,mode=0700,U --tmpfs /tmp \
+  --tmpfs /run/acng:rw,size=64m,mode=0700,U --tmpfs /tmp \
   -v apt-cacher-ng:/var/cache/apt-cacher-ng \
   -v ./upstreams.conf:/etc/acng/upstreams.conf:ro \
   ghcr.io/grumpylab/apt-cacher-ng:<tag>@sha256:<digest>

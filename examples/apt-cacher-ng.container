@@ -15,7 +15,7 @@ Environment=ACNG_NETWORKS=192.0.2.0/24
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
-Tmpfs=/run/acng:rw,mode=0700,U
+Tmpfs=/run/acng:rw,size=64m,mode=0700,U
 Tmpfs=/tmp
 Volume=apt-cacher-ng:/var/cache/apt-cacher-ng
 Volume=/etc/apt-cacher-ng/upstreams.conf:/etc/acng/upstreams.conf:ro

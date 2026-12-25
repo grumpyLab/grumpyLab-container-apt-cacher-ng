@@ -1,8 +1,25 @@
 #!/bin/bash
-# Removes files that no package list names any more. The start script runs it daily; by hand:
+# Removes files that no package list names any more, and shortens the logs. The start script runs it daily; by hand:
 #   podman exec <container> clean
+# With --log-only it only shortens the logs, which the start script does every minute.
 set -euo pipefail
+LOGS=/run/acng/log
+LONG=$((8 * 1024 * 1024))
+KEEP=$((1024 * 1024))
+
+shorten() {
+  local log
+  for log in "$LOGS"/apt-cacher.{log,err,dbg}; do
+    [[ -f "$log" ]] && (($(stat -c %s "$log") > LONG)) || continue
+    tail -c "$KEEP" "$log" | tail -n +2 > "$log.end"  # whole lines
+    cat "$log.end" > "$log"                           # the same file, because the program keeps it open
+    rm -f "$log.end"
+  done
+}
+
+shorten
+[[ "${1:-}" != --log-only ]] || exit 0
 /usr/lib/apt-cacher-ng/acngtool maint -c /run/acng/conf SocketPath=/run/acng/socket
 # The program leaves a report of each run; only the newest is of use.
-ls -t /run/acng/log/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
+ls -t "$LOGS"/maint_*.html 2>/dev/null | tail -n +2 | xargs -r rm -f --
 echo "clean: done, the cache holds $(du -sh /var/cache/apt-cacher-ng 2>/dev/null | cut -f1)"
