@@ -47,8 +47,8 @@ own=(/etc/acng/*.conf)
 ((${#own[@]})) && cp -- "${own[@]}" "$CONF"/
 # apt-cacher-ng reads the files by name, and the last word on a setting counts.
 [[ ! -e "$CONF/zz-image.conf" ]] || stop "/etc/acng/zz-image.conf: this name is taken"
-if grep -lE '^\s*(UseWrap|SocketPath|ReportPage|CacheDir|LogDir|ForeGround)\s*[:=]' /dev/null "$CONF"/*.conf >/dev/null 2>&1; then
-  stop "/etc/acng: UseWrap, SocketPath, ReportPage, CacheDir, LogDir and ForeGround are the image's own"
+if grep -lE '^\s*(UseWrap|SocketPath|ReportPage|CacheDir|LogDir|ForeGround|VerboseLog|UnbufferLogs|Debug)\s*[:=]' /dev/null "$CONF"/*.conf >/dev/null 2>&1; then
+  stop "/etc/acng: UseWrap, SocketPath, ReportPage, CacheDir, LogDir, ForeGround, VerboseLog, UnbufferLogs and Debug are the image's own"
 fi
 grep -qsE '^\s*Remap-' /dev/null "$CONF"/*.conf || echo "start: no upstream list in /etc/acng, so nothing can be fetched yet (README)" >&2
 # Only what a list names is fetched, unless the settings say otherwise. No connection is passed through by default.
@@ -56,7 +56,10 @@ grep -qsE '^\s*Remap-' /dev/null "$CONF"/*.conf || echo "start: no upstream list
 # (clean_dns_cache in its caddrinfo.cc compares the wrong way round). So one failed look-up refused a server until the
 # next restart, and a server's old address stayed as long. The machine's name server remembers names anyway.
 printf 'ForceManaged: 1\nDnsCacheSeconds: 0\n' > "$CONF/00-image.conf"
+# The log names each file, and at once: the clean-up goes by it (clean, note_fetches).
 cat > "$CONF/zz-image.conf" <<END
+VerboseLog: 1
+UnbufferLogs: 1
 CacheDir: /var/cache/apt-cacher-ng
 LogDir: /run/acng/log
 SupportDir: /usr/lib/apt-cacher-ng

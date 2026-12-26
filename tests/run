@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names" "$name-quiet"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; [[ -z "${quiet:-}" ]] || { umount "$quiet/cache"; rm -rf "$quiet"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -132,6 +132,23 @@ check "with no package to delete it records nothing" bash -c "podman exec $name-
 podman exec "$name-limit" rm -f /var/cache/apt-cacher-ng/something-else
 podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
 check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
+# --- a disk that doesn't note reads: what was fetched last has to stay all the same
+quiet="$(mktemp -d)"
+truncate -s 3G "$quiet/disk"
+mkfs.ext4 -q -m 0 "$quiet/disk"
+mkdir "$quiet/cache"
+mount -o loop,noatime "$quiet/disk" "$quiet/cache"
+chown 3142:3142 "$quiet/cache"
+check "it starts on a disk that doesn't note reads" cache "$name-quiet" --network "$name-in:ip=10.231.1.5" -e ACNG_NETWORKS=10.231.1.0/24 -e ACNG_MAX_GB=1 -v "$quiet/cache:/var/cache/apt-cacher-ng"
+install_hello() { client in docker.io/library/debian:trixie-slim -e LIST="deb http://10.231.1.5:3142/debian trixie main" -e PACKAGE=hello <<< "$apt"; }
+check "a package comes through it" install_hello
+podman exec "$name-quiet" bash -c 'cd /var/cache/apt-cacher-ng; find . -name "*.deb" -exec touch -a -d "9 days ago" {} +'
+check "and again, from the cache" install_hello
+# Only now does it need room, because it also looks by itself every minute.
+podman exec "$name-quiet" bash -c 'cd /var/cache/apt-cacher-ng; for n in 1 2 3 4 5 6; do fallocate -l 190M old$n.deb; touch -a -d "$n days ago" old$n.deb; done'
+check "the package that was just fetched stays when room is made" podman exec "$name-quiet" bash -c 'clean --quick; cd /var/cache/apt-cacher-ng; ls old*; [ ! -e old6.deb ] && [ -e old1.deb ] && find . -name "hello_*.deb" | grep -q .'
+podman exec "$name-quiet" bash -c 'printf "%s|O|1|x|../../../tmp/x.deb\n%s|O|1|x|old1.deb\n" "$(date +%s)" "$(date +%s)" >> /run/acng/log/apt-cacher.log; touch -a -d "5 days ago" /tmp/x.deb'
+check "a path that leads out of the cache is left alone" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /tmp/x.deb -amin +60)" ] && [ -n "$(find /var/cache/apt-cacher-ng/old1.deb -amin -10)" ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
 for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_REPORT_PAGE=yes; do
