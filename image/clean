@@ -28,16 +28,20 @@ shorten_logs() {
 # Sets each package's access time to its last fetch, from the cache's own log. Many disks don't note reads, or only once a
 # day, and network storage does as its server likes. The log's lines are: time|O|bytes|client|path in the cache.
 note_fetches() {
-  local log="$LOGS/apt-cacher.log" since=0 at path
+  local log="$LOGS/apt-cacher.log" since=0 now top at path file
   [[ -f "$log" ]] || return 0
+  now="$(date +%s)" top="$(realpath -e -- "$CACHE")"
   [[ ! -s "$NOTED" ]] || since="$(< "$NOTED")"
+  [[ "$since" =~ ^[0-9]+$ ]] && ((since <= now)) || since=0  # a clock that was ahead must not stop this until then
   # The last second again, because it may have been cut in half. A path is a client's text: only plain names of packages.
   while IFS=' ' read -r at path; do
-    [[ -f "$CACHE/$path" ]] && (($(stat -c %X -- "$CACHE/$path") < at)) || continue
-    touch --time=access --no-create --date="@$at" -- "$CACHE/$path" || true  # it may go meanwhile
-  done < <(awk -F '|' -v since="$since" '
-    $1 ~ /^[0-9]+$/ && $1 >= since && $2 == "O" && $5 ~ /^[A-Za-z0-9][A-Za-z0-9._+~:%\/-]*[.](deb|udeb|ddeb|rpm|drpm)$/ && $5 !~ /[.][.]/ {last[$5] = $1}
-    $1 ~ /^[0-9]+$/ && $1 > newest {newest = $1}
+    file="$(realpath -e -- "$top/$path" 2>/dev/null)" || continue  # with every link in it followed
+    [[ "$file" == "$top"/* && -f "$file" ]] && (($(stat -c %X -- "$file") < at)) || continue
+    touch --time=access --no-create --date="@$at" -- "$file" || true  # it may go meanwhile
+  done < <(awk -F '|' -v since="$since" -v now="$now" '
+    $1 !~ /^[0-9]+$/ || $1 + 0 > now + 0 {next}
+    $1 + 0 >= since + 0 && $2 == "O" && $5 ~ /^[A-Za-z0-9][A-Za-z0-9._+~:%\/-]*[.](deb|udeb|ddeb|rpm|drpm)$/ && $5 !~ /[.][.]/ {last[$5] = $1}
+    $1 + 0 > newest + 0 {newest = $1}
     END {for (path in last) print last[path], path; if (newest) print newest > "'"$NOTED"'.new"}' "$log")
   [[ ! -e "$NOTED.new" ]] || mv "$NOTED.new" "$NOTED"
 }
