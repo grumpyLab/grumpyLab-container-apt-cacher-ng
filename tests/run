@@ -152,9 +152,9 @@ check "a path that leads out of the cache is left alone" podman exec "$name-quie
 podman exec "$name-quiet" bash -c 'mkdir -p /tmp/outside && : > /tmp/outside/y.deb && touch -a -d "5 days ago" /tmp/outside/y.deb && ln -s /tmp/outside /var/cache/apt-cacher-ng/linked && ln -s /tmp/outside/y.deb /var/cache/apt-cacher-ng/z.deb
   printf "%s|O|1|x|linked/y.deb\n%s|O|1|x|z.deb\n" "$(date +%s)" "$(date +%s)" >> /run/acng/log/apt-cacher.log'
 check "nor does a link lead out of the cache" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /tmp/outside/y.deb -amin +60)" ]'
-sleep 2  # so that the lines above are no longer of the last second
-podman exec "$name-quiet" bash -c 'touch -a -d "5 days ago" /var/cache/apt-cacher-ng/old1.deb /var/cache/apt-cacher-ng/old2.deb; printf "%s|O|1|x|old1.deb\n" "$(date -d "+2 days" +%s)" >> /run/acng/log/apt-cacher.log; clean --quick'
-check "a time that is still to come is not taken" podman exec "$name-quiet" bash -c '[ -n "$(find /var/cache/apt-cacher-ng/old1.deb -amin +60)" ]'
+# old3.deb and old2.deb have no line in the log yet: those of the last second are read again, by design.
+podman exec "$name-quiet" bash -c 'touch -a -d "5 days ago" /var/cache/apt-cacher-ng/old3.deb /var/cache/apt-cacher-ng/old2.deb; printf "%s|O|1|x|old3.deb\n" "$(date -d "+2 days" +%s)" >> /run/acng/log/apt-cacher.log; clean --quick'
+check "a time that is still to come is not taken" podman exec "$name-quiet" bash -c '[ -n "$(find /var/cache/apt-cacher-ng/old3.deb -amin +60)" ]'
 podman exec "$name-quiet" bash -c 'date -d "+2 days" +%s > /run/acng/fetches-noted; printf "%s|O|1|x|old2.deb\n" "$(date +%s)" >> /run/acng/log/apt-cacher.log'
 check "and one that was remembered stops nothing" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /var/cache/apt-cacher-ng/old2.deb -amin -10)" ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
