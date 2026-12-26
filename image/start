@@ -55,7 +55,13 @@ grep -qsE '^\s*Remap-' /dev/null "$CONF"/*.conf || echo "start: no upstream list
 # DnsCacheSeconds 0: with its own memory for names, version 3.7.5 keeps an answer that has run out, and drops the others
 # (clean_dns_cache in its caddrinfo.cc compares the wrong way round). So one failed look-up refused a server until the
 # next restart, and a server's old address stayed as long. The machine's name server remembers names anyway.
-printf 'ForceManaged: 1\nDnsCacheSeconds: 0\n' > "$CONF/00-image.conf"
+# SPfilePatternEx: a list with its checksum in its name never changes. The program would ask for it again each time, and
+# refuse its own good copy when the answer has another date, as the servers of Rocky Linux give for one and the same file.
+cat > "$CONF/00-image.conf" <<'END'
+ForceManaged: 1
+DnsCacheSeconds: 0
+SPfilePatternEx: /repodata/[0-9a-f]{64}-[^/]*$
+END
 # The log names each file, and at once: the clean-up goes by it (clean, note_fetches).
 cat > "$CONF/zz-image.conf" <<END
 VerboseLog: 1
