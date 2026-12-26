@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names" "$name-quiet" "$name-two" "$name-dates"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; [[ -z "${quiet:-}" ]] || { umount "$quiet/cache"; rm -rf "$quiet"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -70,6 +70,29 @@ curl -fsS https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.g
 rm -rf /etc/apt/sources.list.d/*; echo 'deb [signed-by=/usr/share/keyrings/pve.gpg] http://$in:3142/proxmox/pve trixie pve-no-subscription' > /etc/apt/sources.list
 apt-get update -q; apt-get install -y -q proxmox-archive-keyring"
 
+# --- a server that gives one file another date each time, as Rocky's do
+podman run -d --name "$name-dates" --network "$name-in:ip=10.231.1.9" docker.io/library/python:3-slim python3 -c "
+import http.server, re
+asked = 0
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global asked
+        asked += 1
+        part = re.match('bytes=([0-9]+)-', self.headers.get('Range', ''))
+        start = int(part[1]) if part else 0
+        self.send_response(206 if part else 200)
+        if part: self.send_header('Content-Range', f'bytes {start}-9999/10000')
+        self.send_header('Last-Modified', f'Mon, 10 Nov 2025 1{asked % 2}:00:00 GMT')
+        self.send_header('Content-Length', str(10000 - start))
+        self.end_headers()
+        self.wfile.write(b'x' * (10000 - start))
+http.server.HTTPServer(('', 80), Answer).serve_forever()" >/dev/null
+printf 'Remap-dates: /dates ; http://10.231.1.9/\n' > /tmp/acng-dates.conf
+check "it starts with that server" cache "$name-two" --network "$name-in:ip=10.231.1.6" -e ACNG_NETWORKS=10.231.1.0/24 -v /tmp/acng-dates.conf:/etc/acng/dates.conf:ro
+sum="$(printf x | sha256sum | cut -c1-64)"
+for n in 1 2 3; do check "a list with its checksum in its name comes, time $n" code in 10.231.1.6 "/dates/repodata/$sum-comps.xml" 200; done
+podman rm -f -t 0 "$name-two" "$name-dates" >/dev/null
+
 # --- its keeper's side
 check "the clean-up runs" podman exec "$name" clean
 check "it still serves afterwards" code in $in /debian/dists/trixie/InRelease 200
@@ -97,7 +120,9 @@ def pass_on(question, who):
 while True:
     threading.Thread(target=pass_on, args=here.recvfrom(4096)).start()" >/dev/null
 sleep 15  # longer than the ten seconds for which the program means to remember a failure
-check "and served again once the name server answers" ask 200
+# A single answer can get lost, and the next request asks again. The fault that this looks for lasted until a restart.
+again() { for _ in 1 2 3 4 5; do ask 200 && return; sleep 2; done; return 1; }
+check "and served again once the name server answers" again
 
 # --- a disk that is full
 small="$(mktemp -d)"
@@ -132,6 +157,31 @@ check "with no package to delete it records nothing" bash -c "podman exec $name-
 podman exec "$name-limit" rm -f /var/cache/apt-cacher-ng/something-else
 podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
 check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
+# --- a disk that doesn't note reads: what was fetched last has to stay all the same
+quiet="$(mktemp -d)"
+truncate -s 3G "$quiet/disk"
+mkfs.ext4 -q -m 0 "$quiet/disk"
+mkdir "$quiet/cache"
+mount -o loop,noatime "$quiet/disk" "$quiet/cache"
+chown 3142:3142 "$quiet/cache"
+check "it starts on a disk that doesn't note reads" cache "$name-quiet" --network "$name-in:ip=10.231.1.5" -e ACNG_NETWORKS=10.231.1.0/24 -e ACNG_MAX_GB=1 -v "$quiet/cache:/var/cache/apt-cacher-ng"
+install_hello() { client in docker.io/library/debian:trixie-slim -e LIST="deb http://10.231.1.5:3142/debian trixie main" -e PACKAGE=hello <<< "$apt"; }
+check "a package comes through it" install_hello
+podman exec "$name-quiet" bash -c 'cd /var/cache/apt-cacher-ng; find . -name "*.deb" -exec touch -a -d "9 days ago" {} +'
+check "and again, from the cache" install_hello
+# Only now does it need room, because it also looks by itself every minute.
+podman exec "$name-quiet" bash -c 'cd /var/cache/apt-cacher-ng; for n in 1 2 3 4 5 6; do fallocate -l 190M old$n.deb; touch -a -d "$n days ago" old$n.deb; done'
+check "the package that was just fetched stays when room is made" podman exec "$name-quiet" bash -c 'clean --quick; cd /var/cache/apt-cacher-ng; ls old*; [ ! -e old6.deb ] && [ -e old1.deb ] && find . -name "hello_*.deb" | grep -q .'
+podman exec "$name-quiet" bash -c 'printf "%s|O|1|x|../../../tmp/x.deb\n%s|O|1|x|old1.deb\n" "$(date +%s)" "$(date +%s)" >> /run/acng/log/apt-cacher.log; touch -a -d "5 days ago" /tmp/x.deb'
+check "a path that leads out of the cache is left alone" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /tmp/x.deb -amin +60)" ] && [ -n "$(find /var/cache/apt-cacher-ng/old1.deb -amin -10)" ]'
+podman exec "$name-quiet" bash -c 'mkdir -p /tmp/outside && : > /tmp/outside/y.deb && touch -a -d "5 days ago" /tmp/outside/y.deb && ln -s /tmp/outside /var/cache/apt-cacher-ng/linked && ln -s /tmp/outside/y.deb /var/cache/apt-cacher-ng/z.deb
+  printf "%s|O|1|x|linked/y.deb\n%s|O|1|x|z.deb\n" "$(date +%s)" "$(date +%s)" >> /run/acng/log/apt-cacher.log'
+check "nor does a link lead out of the cache" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /tmp/outside/y.deb -amin +60)" ]'
+# old3.deb and old2.deb have no line in the log yet: those of the last second are read again, by design.
+podman exec "$name-quiet" bash -c 'touch -a -d "5 days ago" /var/cache/apt-cacher-ng/old3.deb /var/cache/apt-cacher-ng/old2.deb; printf "%s|O|1|x|old3.deb\n" "$(date -d "+2 days" +%s)" >> /run/acng/log/apt-cacher.log; clean --quick'
+check "a time that is still to come is not taken" podman exec "$name-quiet" bash -c '[ -n "$(find /var/cache/apt-cacher-ng/old3.deb -amin +60)" ]'
+podman exec "$name-quiet" bash -c 'date -d "+2 days" +%s > /run/acng/fetches-noted; printf "%s|O|1|x|old2.deb\n" "$(date +%s)" >> /run/acng/log/apt-cacher.log'
+check "and one that was remembered stops nothing" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /var/cache/apt-cacher-ng/old2.deb -amin -10)" ]'
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
 for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_REPORT_PAGE=yes; do
