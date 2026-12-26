@@ -115,14 +115,17 @@ podman run -d --name "$name-names" --network "$name-names:ip=10.231.3.9" --netwo
 import socket, threading
 here = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); here.bind(('10.231.3.9', 53))
 def pass_on(question, who):
+    # Only the question itself, without the extensions behind it. With them a name server may send a cookie in one answer
+    # and none in the next, and the cache's look-ups refuse that for two minutes (README): another fault than this one.
+    end = 12
+    while question[end]: end += question[end] + 1
+    question = question[:10] + bytes(2) + question[12:end + 5]
     there = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); there.settimeout(5); there.sendto(question, ('$real', 53))
     here.sendto(there.recv(4096), who)
 while True:
     threading.Thread(target=pass_on, args=here.recvfrom(4096)).start()" >/dev/null
 sleep 15  # longer than the ten seconds for which the program means to remember a failure
-# A single answer can get lost, and the next request asks again. The fault that this looks for lasted until a restart.
-again() { for _ in 1 2 3 4 5; do ask 200 && return; sleep 2; done; return 1; }
-check "and served again once the name server answers" again
+check "and served again once the name server answers" ask 200
 
 # --- a disk that is full
 small="$(mktemp -d)"
