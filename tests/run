@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -81,6 +81,23 @@ check "the cache outlives the container" bash -c "podman rm -f -t 10 $name >/dev
 check "without a network it serves only itself" cache "$name-default" --network "$name-in:ip=10.231.1.3"
 check "and nobody else" refused in 10.231.1.3
 check "a start without a list and with an open input doesn't hang" bash -c "sleep 30 | timeout 20 podman run --rm -i --name $name-open --entrypoint bash --tmpfs /run/acng:rw,size=64m,mode=0700,U $image -c 'start & for i in {1..20}; do healthcheck 2>/dev/null && exit 0; sleep 0.5; done; exit 1'"
+
+# --- a name server that is silent at first. This network has no name server of Podman's own, so the cache asks ours.
+podman network create --disable-dns --subnet 10.231.3.0/24 "$name-names" >/dev/null
+real="$(awk '$1 == "nameserver" && $2 !~ /^127|:/ {print $2; exit}' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null)"
+check "it starts without a name server" cache "$name-dns" --network "$name-names:ip=10.231.3.2" --dns 10.231.3.9 -e ACNG_NETWORKS=10.231.3.0/24
+ask() { podman run --rm -i --network "$name-names" docker.io/library/debian:trixie-slim bash -c "exec 3<>/dev/tcp/10.231.3.2/3142; printf 'GET /debian/dists/trixie/InRelease HTTP/1.0\r\nHost: x\r\n\r\n' >&3; read -r _ status _ <&3; echo \"answer: \$status\"; [[ \"\$status\" == $1 ]]"; }
+check "a server whose name can't be looked up gets an error" ask "50?"
+podman run -d --name "$name-names" --network "$name-names:ip=10.231.3.9" --network "$name-out" docker.io/library/python:3-slim python3 -c "
+import socket, threading
+here = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); here.bind(('10.231.3.9', 53))
+def pass_on(question, who):
+    there = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); there.settimeout(5); there.sendto(question, ('$real', 53))
+    here.sendto(there.recv(4096), who)
+while True:
+    threading.Thread(target=pass_on, args=here.recvfrom(4096)).start()" >/dev/null
+sleep 15  # longer than the ten seconds for which the program means to remember a failure
+check "and served again once the name server answers" ask 200
 
 # --- a disk that is full
 small="$(mktemp -d)"
