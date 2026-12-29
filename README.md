@@ -19,7 +19,7 @@ image=ghcr.io/grumpylab/apt-cacher-ng:TAG@DIGEST   # put in both; how to find th
 
 install -d -m 0755 config && install -d -o 3142 -g 3142 -m 0700 cache
 for file in upstreams.conf settings; do
-  curl -fsSLo config/$file https://raw.githubusercontent.com/grumpyLab/grumpyLab-container-apt-cacher-ng/main/examples/$file
+  [ -e config/$file ] || curl -fsSLo config/$file https://raw.githubusercontent.com/grumpyLab/grumpyLab-container-apt-cacher-ng/main/examples/$file
 done
 chmod 0644 config/upstreams.conf config/settings
 ```
@@ -33,10 +33,10 @@ podman run -d --name apt-cacher-ng -p 3142:3142 \
   -v ./config:/etc/acng:ro,Z \
   -v ./cache:/var/cache/apt-cacher-ng:Z \
   "$image"
-podman exec apt-cacher-ng healthcheck && echo well      # a few seconds later
+for _ in {1..20}; do podman exec apt-cacher-ng healthcheck 2>/dev/null && echo well && break; sleep 1; done
 ```
 
-If the last line says something else than `well`, `podman logs apt-cacher-ng` has the reason.
+The last line waits until the cache answers, for some seconds. If it doesn't say `well`, `podman logs apt-cacher-ng` has the reason.
 
 **The `Z`** gives the two folders to this container where SELinux is on (Fedora, Rocky Linux and their relatives). Without it the cache there stops with "isn't writable", whatever the rights of the folder say. Elsewhere it does nothing. Podman then marks everything in the folder, so name a folder that only the cache uses.
 
@@ -80,7 +80,7 @@ It runs as account 3142 unless you say otherwise. `--user 60123:60123`, or `User
 
 ### On network storage
 
-Both folders can lie on a share, also on one that gives root no rights (NFS with `root_squash`):
+Both folders can lie on a share, also on one that gives root no rights (NFS with `root_squash`). That was tested on Debian. A share on a machine with SELinux wasn't:
 
 - **The folders belong to the cache's account.** They can be closed to everybody else (`0700`). The folder above them needs `0711`: Podman itself comes as root, which has no rights there, and has to find them.
 - **Is the share there?** Podman's unit for a quadlet waits for the mount, if the system knows it as one, and fails without it. Systemd doesn't try again by itself then. The image can't tell an empty share from the empty folder below a missing one, so whoever starts it has to look.
