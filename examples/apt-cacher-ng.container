@@ -1,4 +1,4 @@
-# For systemd, through Podman: /etc/containers/systemd/apt-cacher-ng.container, then
+# For systemd, through Podman: put it into /etc/containers/systemd, fill in what stands in <...>, then
 #   systemctl daemon-reload && systemctl start apt-cacher-ng
 [Unit]
 Description=Package cache (apt-cacher-ng)
@@ -10,17 +10,17 @@ Wants=network-online.target
 Image=ghcr.io/grumpylab/apt-cacher-ng:<tag>@sha256:<digest>
 ContainerName=apt-cacher-ng
 PublishPort=3142:3142
-# Who may use it.
-Environment=ACNG_NETWORKS=192.0.2.0/24
-# The cache's largest size, in GB.
-Environment=ACNG_MAX_GB=15
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
 Tmpfs=/run/acng:rw,size=64m,mode=0700,U
 Tmpfs=/tmp
-Volume=apt-cacher-ng:/var/cache/apt-cacher-ng
-Volume=/etc/apt-cacher-ng/upstreams.conf:/etc/acng/upstreams.conf:ro
+# Its settings and the list of repositories: a folder of your choice with "settings" and "upstreams.conf".
+Volume=<folder with the settings>:/etc/acng:ro
+# The packages: a folder of your choice, or a volume of Podman's own. They can be fetched again.
+Volume=<folder or name of a volume>:/var/cache/apt-cacher-ng
+# The account that the folders belong to. Without this line it is 3142.
+#User=<number>:<number>
 HealthCmd=/usr/local/bin/healthcheck
 
 [Service]

@@ -8,6 +8,9 @@
 #   ACNG_CLEAN_HOUR   the hour (0-23, the container's time) of the daily clean-up; 4 without it; "never" for none
 #   ACNG_MAX_GB       the largest size of the cache, in whole GB; without it the disk is the limit
 #   /etc/acng/*.conf  the upstream lists and any other setting of apt-cacher-ng, in its own words
+#
+# The first four come from the environment or from /etc/acng/settings, one NAME=value in a line. Given in both, they have
+# to be the same.
 set -euo pipefail
 
 CONF=/run/acng/conf
@@ -15,6 +18,27 @@ stop() { echo "start: $*" >&2; exit 64; }
 
 [[ -w /run/acng ]] || stop "/run/acng must be a writable, private folder: --tmpfs /run/acng:rw,size=64m,mode=0700,U (Podman)"
 [[ -w /var/cache/apt-cacher-ng ]] || stop "the cache /var/cache/apt-cacher-ng isn't writable for account $(id -u)"
+[[ -r /etc/acng && -x /etc/acng ]] || stop "the settings folder /etc/acng can't be read by account $(id -u)"
+
+# Read as text, never run: whoever writes the settings can set these four and nothing else.
+settings=/etc/acng/settings
+if [[ -e "$settings" ]]; then
+  [[ -f "$settings" && -r "$settings" ]] || stop "$settings can't be read by account $(id -u), or is no file"
+  given=" " count=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    count=$((count + 1))
+    [[ ! "$line" =~ ^[[:space:]]*(#|$) ]] || continue
+    [[ "$line" =~ ^(ACNG_NETWORKS|ACNG_REPORT_PAGE|ACNG_CLEAN_HOUR|ACNG_MAX_GB)=[[:space:]]*(.*)$ ]] \
+      || stop "$settings, line $count: only ACNG_NETWORKS, ACNG_REPORT_PAGE, ACNG_CLEAN_HOUR and ACNG_MAX_GB, each as NAME=value"
+    key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
+    value="${value%"${value##*[![:space:]]}"}"  # without the spaces at its end
+    [[ "$value" != [\"\']* ]] || stop "$settings, line $count: $key without quotes"
+    [[ "$given" != *" $key "* ]] || stop "$settings, line $count: $key is there twice"
+    given+="$key "
+    [[ -z "${!key:-}" || "${!key}" == "$value" ]] || stop "$key is '${!key}' in the environment and '$value' in $settings; give it in one place"
+    export "$key=$value"
+  done < "$settings"
+fi
 
 number='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 allowed="127.0.0.1"
@@ -44,6 +68,7 @@ rm -rf "$CONF"
 mkdir -p "$CONF"
 shopt -s nullglob
 own=(/etc/acng/*.conf)
+for file in "${own[@]}"; do [[ -r "$file" ]] || stop "$file can't be read by account $(id -u)"; done
 ((${#own[@]})) && cp -- "${own[@]}" "$CONF"/
 # apt-cacher-ng reads the files by name, and the last word on a setting counts.
 [[ ! -e "$CONF/zz-image.conf" ]] || stop "/etc/acng/zz-image.conf: this name is taken"
@@ -74,6 +99,7 @@ ReportPage: $page
 UseWrap: 1
 END
 mkdir -p /run/acng/log
+echo "${ACNG_MAX_GB:-0}" > /run/acng/max-gb  # for clean and status, which somebody may call from outside
 echo "apt-cacher-ng: $allowed" > /run/acng/hosts.allow
 echo "apt-cacher-ng: ALL" > /run/acng/hosts.deny
 

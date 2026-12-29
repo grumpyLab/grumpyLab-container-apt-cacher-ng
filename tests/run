@@ -9,7 +9,7 @@ name=acng-test
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
 check() { local what="$1"; shift; if "$@" >/tmp/acng-test.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-test.out | sed 's/^/         /'; fi; }
-cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names" "$name-quiet" "$name-two" "$name-dates"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; [[ -z "${quiet:-}" ]] || { umount "$quiet/cache"; rm -rf "$quiet"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
+cleanup() { podman rm -f -t 5 "$name" "$name-default" "$name-both" "$name-small" "$name-limit" "$name-dns" "$name-names" "$name-quiet" "$name-two" "$name-dates" "$name-own"; [[ -z "${own:-}" ]] || rm -rf "$own"; [[ -z "${small:-}" ]] || { umount "$small/cache"; rm -rf "$small"; }; [[ -z "${quiet:-}" ]] || { umount "$quiet/cache"; rm -rf "$quiet"; }; podman volume rm "$name"; podman network rm -f "$name-in" "$name-out" "$name-names"; } >/dev/null 2>&1
 trap cleanup EXIT
 cleanup
 
@@ -185,11 +185,59 @@ podman exec "$name-quiet" bash -c 'touch -a -d "5 days ago" /var/cache/apt-cache
 check "a time that is still to come is not taken" podman exec "$name-quiet" bash -c '[ -n "$(find /var/cache/apt-cacher-ng/old3.deb -amin +60)" ]'
 podman exec "$name-quiet" bash -c 'date -d "+2 days" +%s > /run/acng/fetches-noted; printf "%s|O|1|x|old2.deb\n" "$(date +%s)" >> /run/acng/log/apt-cacher.log'
 check "and one that was remembered stops nothing" podman exec "$name-quiet" bash -c 'clean --quick; [ -n "$(find /var/cache/apt-cacher-ng/old2.deb -amin -10)" ]'
+# --- everything from one folder of its own, under another account: no setting in the command
+own="$(mktemp -d)"
+chmod 0711 "$own"
+install -d -m 0700 "$own/config" "$own/cache"
+cp "$here/examples/upstreams.conf" "$here/examples/settings" "$own/config/"
+sed -i 's|^ACNG_NETWORKS=.*|ACNG_NETWORKS=10.231.1.0/24|; s|^ACNG_MAX_GB=.*|ACNG_MAX_GB=3|' "$own/config/settings"
+chown -R 60123:60123 "$own"
+own_folder() {  # more options...
+  podman run -d --name "$name-own" --user 60123:60123 --network "$name-in:ip=10.231.1.7" --read-only --cap-drop all --security-opt no-new-privileges \
+    --tmpfs /run/acng:rw,size=64m,mode=0700,U --tmpfs /tmp -v "$own/config:/etc/acng:ro" -v "$own/cache:/var/cache/apt-cacher-ng" "$@" "$image" >/dev/null
+  for _ in {1..20}; do podman exec "$name-own" healthcheck 2>/dev/null && return; sleep 0.5; done
+  podman logs "$name-own"; return 1
+}
+check "it starts from its own folder alone, under another account" own_folder
+check "with the networks from there" code in 10.231.1.7 /debian/dists/trixie/InRelease 200
+check "and the size, also for somebody who asks from outside" bash -c "podman exec $name-own status | grep -E '^size: .* of 3 GB'"
+check "what it keeps belongs to that account" bash -c "[ -n \"\$(ls -A $own/cache)\" ] && [ -z \"\$(find $own ! -uid 60123 -o ! -gid 60123)\" ]"
+podman rm -f -t 0 "$name-own" >/dev/null
+check "the same setting in the command too is fine" own_folder -e ACNG_MAX_GB=3
+podman rm -f -t 0 "$name-own" >/dev/null
+own_refused() {  # WHAT, THE MESSAGE'S WORDS, more options...; the settings file is as it stands
+  local what="$1" words="$2" said code; shift 2
+  said="$(podman run --rm --user 60123:60123 --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -v "$own/config:/etc/acng:ro" "$@" "$image" 2>&1)"; code=$?
+  if ((code == 64)) && [[ "$said" == *"$words"* ]]; then say ok "$what is refused"; else say FAILED "$what ended with $code: $said"; fi
+}
+cache_there=(-v "$own/cache:/var/cache/apt-cacher-ng")
+own_refused "another one in the command" "give it in one place" "${cache_there[@]}" -e ACNG_MAX_GB=4
+own_refused "a cache of another account" "isn't writable for account 60123"
+while IFS='#' read -r line words; do
+  printf '%b\n' "$line" > "$own/config/settings"
+  own_refused "a settings file with '$line'" "$words" "${cache_there[@]}"
+done <<'END'
+ACNG_MAX_GB="3"#without quotes
+ACNG_MAX=3#only ACNG_NETWORKS
+LD_PRELOAD=/x#only ACNG_NETWORKS
+export ACNG_MAX_GB=3#only ACNG_NETWORKS
+ACNG_MAX_GB=3\nACNG_MAX_GB=3#is there twice
+ACNG_NETWORKS=$(id)#is no IPv4 network
+ACNG_CLEAN_HOUR=25#is no hour
+END
+printf 'ACNG_MAX_GB=3\n' > "$own/config/settings"; chown 0:0 "$own/config/settings"; chmod 0600 "$own/config/settings"
+own_refused "a settings file that it can't read" "can't be read by account 60123" "${cache_there[@]}"
+
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
 for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_REPORT_PAGE=yes; do
   podman run --rm --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
   if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
 done
+if command -v exportfs >/dev/null; then
+  "$here/tests/share" "$image" || failed=1
+else
+  echo "left out: tests/share, which needs an NFS server on this machine"
+fi
 ((failed)) && echo "FAILED" || echo "everything passed"
 exit "$failed"

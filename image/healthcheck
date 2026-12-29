@@ -1,11 +1,43 @@
 #!/bin/bash
-# Asks the cache itself for its start page, and looks whether its disk is full. Needs no internet, and says nothing
-# about the upstream servers.
+# Asks the cache itself for its start page, and looks whether its storage answers, takes a write and has room. Needs no
+# internet, and says nothing about the upstream servers.
+#
+# Nothing here may wait for the storage, and no time limit can end what does: storage in the network that is silent holds
+# up whoever asks it, and with no-new-privileges AppArmor lets no process in here send another one a signal, neither
+# "timeout" nor Podman's own limit. So the storage is asked in the background, and this only looks for the answer.
 set -euo pipefail
+CACHE=/var/cache/apt-cacher-ng
+SAYS=/run/acng/storage-says
+silent() { echo "healthcheck: the cache's storage doesn't answer" >&2; exit 1; }
+
+storage() {
+  local size free least
+  read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
+  # 1 %, or 200 MiB if that is less. The start script makes room long before that, if packages are what fills the disk.
+  least=$((size / 100 < 200 * 1024 ** 2 ? size / 100 : 200 * 1024 ** 2))
+  ((free >= least)) || { echo "healthcheck: the cache's disk is full ($((free / 1024 ** 2)) MiB free)"; return 1; }
+  # Written through to the storage: what the machine still remembers of it would hide that it is silent.
+  { mkdir -p "$CACHE/_image" && date +%s > "$CACHE/_image/alive" && sync "$CACHE/_image/alive"; } 2>/dev/null \
+    || { echo "healthcheck: the cache's storage takes no write"; return 1; }
+}
+
 exec 3<>/dev/tcp/127.0.0.1/3142
 printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
-grep -q "Package cache" <&3
-read -r size free < <(df -B1 --output=size,avail /var/cache/apt-cacher-ng | tail -1)
-# 1 %, or 200 MiB if that is less. The start script makes room long before that, if packages are what fills the disk.
-least=$((size / 100 < 200 * 1024 ** 2 ? size / 100 : 200 * 1024 ** 2))
-((free >= least)) || { echo "healthcheck: the cache's disk is full ($((free / 1024 ** 2)) MiB free)" >&2; exit 1; }
+page=""
+while IFS= read -r -t 3 line <&3; do [[ "$line" != *"Package cache"* ]] || page=yes; done
+[[ -n "$page" ]] || { echo "healthcheck: the cache doesn't answer" >&2; exit 1; }
+
+# One question at a time. The lock is the asking process's own, so it falls when the storage has answered, and a storage
+# that is silent for an hour has one process waiting for it and not sixty.
+exec 9>/run/acng/storage-lock
+flock -w 3 9 || silent
+storage </dev/null >"$SAYS" 2>&1 3>&- &
+exec 9>&-
+for _ in {1..20}; do
+  if [[ -z "$(jobs -rp)" ]]; then
+    wait %1 || { cat "$SAYS" >&2; exit 1; }
+    exit 0
+  fi
+  sleep 0.2
+done
+silent

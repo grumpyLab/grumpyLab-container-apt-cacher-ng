@@ -1,0 +1,89 @@
+#!/bin/bash
+# Runs the image with its settings and its cache on network storage that gives root no rights, under another account.
+# Needs root, Podman, the internet, and an NFS server on this machine (Debian and Ubuntu: nfs-kernel-server). It stops
+# that server for a moment, so don't run it where the server has other work. Removes what it made.
+#   sudo tests/share IMAGE
+set -uo pipefail
+image="${1:?the image to test}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+name=acng-share account=60123
+failed=0
+say() { printf '%-6s %s\n' "$1" "$2"; [[ "$1" == ok ]] || failed=1; }
+check() { local what="$1"; shift; if "$@" >/tmp/acng-share.out 2>&1; then say ok "$what"; else say FAILED "$what"; tail -15 /tmp/acng-share.out | sed 's/^/         /'; fi; }
+command -v exportfs >/dev/null || { echo "tests/share needs an NFS server on this machine" >&2; exit 2; }
+
+exports=/etc/exports.d/acng-share.exports  # in a file, or the server forgets it when it stops
+store="$(mktemp -d -p /var/tmp acng-store.XXXX)" share="$(mktemp -d -p /mnt acng-share.XXXX)"
+# shellcheck disable=SC2329  # called by the trap
+cleanup() {
+  systemctl start nfs-server
+  podman rm -f -t 5 "$name"
+  podman network rm -f "$name"
+  umount -f "$share" || umount -l "$share"
+  rm -f "$exports"
+  exportfs -ra
+  rmdir "$share"
+  rm -rf "${store:?}"
+} >/dev/null 2>&1
+trap cleanup EXIT
+
+chmod 0755 "$store"
+install -d -o "$account" -g "$account" -m 0711 "$store/apt-cacher-ng"
+install -d -o "$account" -g "$account" -m 0700 "$store/apt-cacher-ng/config" "$store/apt-cacher-ng/cache"
+install -o "$account" -g "$account" -m 0600 "$here/examples/upstreams.conf" "$store/apt-cacher-ng/config/upstreams.conf"
+printf 'ACNG_NETWORKS=10.231.4.0/24\nACNG_MAX_GB=2\n' > "$store/apt-cacher-ng/config/settings"
+chown "$account:$account" "$store/apt-cacher-ng/config/settings"
+chmod 0600 "$store/apt-cacher-ng/config/settings"
+mkdir -p "${exports%/*}"
+echo "$store 127.0.0.1(rw,sync,root_squash,no_subtree_check,fsid=3142)" > "$exports"
+systemctl start nfs-server
+exportfs -ra
+mount -t nfs -o vers=3,hard,timeo=50,nolock "127.0.0.1:$store" "$share" || { echo "the share can't be mounted" >&2; exit 2; }
+folder="$share/apt-cacher-ng"
+check "root has no rights on the share" bash -c "! ls $folder/config && ! touch $folder/x && ! touch $folder/cache/x"
+
+podman network create --subnet 10.231.4.0/24 "$name" >/dev/null
+start() {
+  podman run -d --name "$name" --network "$name:ip=10.231.4.2" --user "$account:$account" --read-only --cap-drop all \
+    --security-opt no-new-privileges --tmpfs /run/acng:rw,size=64m,mode=0700,U --tmpfs /tmp \
+    -v "$folder/config:/etc/acng:ro" -v "$folder/cache:/var/cache/apt-cacher-ng" "$image" >/dev/null || return 1
+  for _ in {1..20}; do podman exec "$name" healthcheck 2>/dev/null && return; sleep 0.5; done
+  podman logs "$name"; return 1
+}
+install_hello() { podman run --rm --network "$name" docker.io/library/debian:trixie-slim bash -euc '
+  echo "deb http://10.231.4.2:3142/debian trixie main" > /etc/apt/sources.list; rm -rf /etc/apt/sources.list.d/*
+  apt-get update -q; apt-get install -y -q --no-install-recommends hello'; }
+packages() { find "$store/apt-cacher-ng/cache" -name 'hello_*.deb' | wc -l; }
+
+check "it starts from its own folder alone, under account $account" start
+check "with the size from there" bash -c "podman exec $name status | grep -E '^size: .* of 2 GB'"
+check "a client installs through it" install_hello
+check "and the package lies on the share" test "$(packages)" -gt 0
+check "all of it belongs to that account" bash -c "[ -z \"\$(find $store/apt-cacher-ng ! -uid $account -o ! -gid $account)\" ]"
+check "the clean-up runs there" podman exec "$name" clean
+
+# --- silent: the server is gone, and the mount waits for it
+systemctl stop nfs-server
+for time in first second third; do
+  began=$SECONDS
+  check "while the storage is silent the health check fails and says why, the $time time" \
+    bash -c "timeout 60 podman exec $name healthcheck 2>&1 | tee /dev/stderr | grep -q \"storage doesn't answer\""
+  if ((SECONDS - began < 10)); then say ok "within its time limit"; else say FAILED "after $((SECONDS - began)) s"; fi
+done
+# Podman's own way, which says "healthy" as long as a check never comes back.
+check "and Podman hears it" bash -c "! timeout 60 podman healthcheck run $name"
+waiting="$(podman top "$name" args | grep -c '^df ')"
+if ((waiting <= 1)); then say ok "one process at most waits for the storage"; else say FAILED "$waiting processes wait for the storage"; fi
+systemctl start nfs-server
+for _ in {1..60}; do podman exec "$name" healthcheck >/dev/null 2>&1 && break; sleep 2; done
+check "it is well again when the storage is back" podman exec "$name" healthcheck
+check "and serves" install_hello
+
+# --- emptied, as disposable storage may be
+podman rm -f -t 10 "$name" >/dev/null
+find "$store/apt-cacher-ng/cache" -mindepth 1 -delete
+check "it starts again with an emptied cache" start
+check "and fills it again" install_hello
+check "on the share" test "$(packages)" -gt 0
+((failed)) && echo "FAILED" || echo "everything passed"
+exit "$failed"

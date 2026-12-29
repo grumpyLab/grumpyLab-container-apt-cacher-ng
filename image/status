@@ -5,6 +5,7 @@
 set -euo pipefail
 export LC_ALL=C
 CACHE=/var/cache/apt-cacher-ng
+[[ ! -s /run/acng/max-gb ]] || ACNG_MAX_GB="$(< /run/acng/max-gb)"  # from start, which knows where the setting came from
 MADE_ROOM="$CACHE/_image/made-room"
 gb() { awk -v bytes="$1" 'BEGIN {printf "%.1f GB", bytes / 1024 ^ 3}'; }
 
