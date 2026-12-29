@@ -164,6 +164,9 @@ check "with no package to delete it records nothing" bash -c "podman exec $name-
 podman exec "$name-limit" rm -f /var/cache/apt-cacher-ng/something-else
 podman exec "$name-limit" bash -c 'head -c 20M /dev/zero > /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
 check "a log is shortened also when its memory is full" podman exec "$name-limit" bash -c 'clean --quick; [ "$(stat -c %s /run/acng/log/apt-cacher.log)" -lt 2000000 ]'
+podman exec "$name-limit" bash -c 'cd /var/cache/apt-cacher-ng; for n in 1 2 3 4 5 6; do fallocate -l 190M old$n.deb; touch -a -d "$n days ago" old$n.deb; done
+  printf "%s|O|1|x|old6.deb\n" "$(date +%s)" >> /run/acng/log/apt-cacher.log; cat /dev/zero > /run/acng/log/rest' 2>/dev/null
+check "and room is made then too, with the last fetches known" podman exec "$name-limit" bash -c 'clean --quick; cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ -e old6.deb ] && [ -e old1.deb ]'
 # --- a disk that doesn't note reads: what was fetched last has to stay all the same
 quiet="$(mktemp -d)"
 truncate -s 3G "$quiet/disk"

@@ -13,7 +13,8 @@ CACHE=/var/cache/apt-cacher-ng
 SAYS=/run/acng/storage-says
 EVERY=20
 # "df" goes to the server each time on network storage, and wakes no disk there. A write does, so it comes once an hour, and
-# again each time after one that failed.
+# again each time after one that failed. "[[ -w ]]" is no way without a write: on NFS it can go on saying no to this one
+# process long after the storage takes writes again.
 WRITE_EVERY=3600
 uptime() { local now; read -r now _ < /proc/uptime; echo "${now%.*}"; }
 
