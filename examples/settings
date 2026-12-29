@@ -1,0 +1,12 @@
+# Who may use the cache and how large it may get: one NAME=value in a line, without quotes. The file is read as text and
+# never run. Each of these can come from the container's environment instead; given in both, they have to be the same.
+# A change counts from the next start.
+
+# IPv4 networks or addresses, with spaces between them. Without it only the container itself.
+ACNG_NETWORKS=192.0.2.0/24
+# The cache's largest size, in whole GB. Without it the disk is the limit.
+ACNG_MAX_GB=15
+# The hour of the daily clean-up, 0 to 23 in the container's time (UTC), or never. 4 without it.
+#ACNG_CLEAN_HOUR=4
+# 1 opens the program's own web pages to the networks above.
+#ACNG_REPORT_PAGE=1

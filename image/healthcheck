@@ -1,11 +1,27 @@
 #!/bin/bash
-# Asks the cache itself for its start page, and looks whether its disk is full. Needs no internet, and says nothing
-# about the upstream servers.
+# Asks the cache itself for its start page, and reads what its storage said last. Needs no internet, and says nothing about
+# the upstream servers.
+#
+# It never touches the storage: storage in the network that is silent holds up whoever asks it, and with no-new-privileges
+# AppArmor lets no process in here send another one a signal, neither "timeout" nor Podman's own limit. A process that is
+# left behind would stay as a dead entry too, because the cache, the container's first process, collects none. So one
+# process of the start script asks (watch-storage), and an answer that is too old counts as silence.
 set -euo pipefail
-exec 3<>/dev/tcp/127.0.0.1/3142
-printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
-grep -q "Package cache" <&3
-read -r size free < <(df -B1 --output=size,avail /var/cache/apt-cacher-ng | tail -1)
-# 1 %, or 200 MiB if that is less. The start script makes room long before that, if packages are what fills the disk.
-least=$((size / 100 < 200 * 1024 ** 2 ? size / 100 : 200 * 1024 ** 2))
-((free >= least)) || { echo "healthcheck: the cache's disk is full ($((free / 1024 ** 2)) MiB free)" >&2; exit 1; }
+SAYS=/run/acng/storage-says
+LIMIT=45  # seconds; watch-storage asks every 20
+fail() { echo "healthcheck: $*" >&2; exit 1; }
+
+# The alarm comes from the kernel, so AppArmor doesn't stop it. It also ends a connection that never comes about.
+perl -MIO::Socket::INET -e '
+  alarm 5;
+  my $cache = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 3142) or exit 1;
+  print $cache "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n";
+  my $page = 0;
+  while (<$cache>) { $page = 1 if /Package cache/ }
+  exit !$page;' 2>/dev/null || fail "the cache doesn't answer"
+
+[[ -s "$SAYS" ]] || fail "the cache's storage hasn't answered yet"
+{ read -r at; read -r answer; } < "$SAYS"
+read -r now _ < /proc/uptime
+((${now%.*} - at <= LIMIT)) || fail "the cache's storage doesn't answer"
+[[ "$answer" == well ]] || fail "$answer"

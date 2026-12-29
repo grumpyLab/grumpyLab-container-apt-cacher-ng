@@ -5,11 +5,12 @@
 set -euo pipefail
 export LC_ALL=C
 CACHE=/var/cache/apt-cacher-ng
+[[ ! -s /run/acng/max-gb ]] || ACNG_MAX_GB="$(< /run/acng/max-gb)"  # from start, which knows where the setting came from
 MADE_ROOM="$CACHE/_image/made-room"
 gb() { awk -v bytes="$1" 'BEGIN {printf "%.1f GB", bytes / 1024 ^ 3}'; }
 
 held="$(du -s -B1 "$CACHE" 2>/dev/null | cut -f1)" || true  # a file may go while it counts
-read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
+read -r size free <<< "$(df -B1 --output=size,avail "$CACHE" | tail -1)"
 if [[ "${ACNG_MAX_GB:-0}" != 0 ]]; then
   echo "size: $(gb "$held") of $ACNG_MAX_GB GB ($((held * 100 / (ACNG_MAX_GB * 1024 ** 3))) %)"
 else

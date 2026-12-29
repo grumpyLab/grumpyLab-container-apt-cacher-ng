@@ -1,7 +1,8 @@
 # apt-cacher-ng from Debian's own package, without root rights. The README says how to run it.
 FROM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
-# Its own account with a fixed number, so that a cache keeps its owner from one image to the next.
+# Its own account with a fixed number, so that a cache keeps its owner from one image to the next. It runs under another
+# number too (podman run --user, User= in a quadlet), so nothing here may be closed to other accounts but the cache.
 RUN groupadd --gid 3142 apt-cacher-ng \
     && useradd --uid 3142 --gid 3142 --home-dir /var/cache/apt-cacher-ng --no-create-home \
          --shell /usr/sbin/nologin apt-cacher-ng \
@@ -14,11 +15,12 @@ RUN groupadd --gid 3142 apt-cacher-ng \
     && rm -f /etc/hosts.allow /etc/hosts.deny \
     && ln -s /run/acng/hosts.allow /etc/hosts.allow \
     && ln -s /run/acng/hosts.deny /etc/hosts.deny \
-    && install -d -o 3142 -g 3142 -m 0700 /var/cache/apt-cacher-ng /etc/acng
+    && install -d -o 3142 -g 3142 -m 0700 /var/cache/apt-cacher-ng \
+    && install -d -m 0755 /etc/acng
 
 # Debian's start page links to the program's report page; this one names only what a client needs.
 COPY userinfo.html /usr/lib/apt-cacher-ng/userinfo.html
-COPY start clean healthcheck status /usr/local/bin/
+COPY start clean healthcheck status watch-storage /usr/local/bin/
 
 USER 3142:3142
 VOLUME /var/cache/apt-cacher-ng
