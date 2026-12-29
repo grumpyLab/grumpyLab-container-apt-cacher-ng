@@ -16,9 +16,10 @@ NoNewPrivileges=true
 Tmpfs=/run/acng:rw,size=64m,mode=0700,U
 Tmpfs=/tmp
 # Its settings and the list of repositories: a folder of your choice with "settings" and "upstreams.conf".
-Volume=<folder with the settings>:/etc/acng:ro
+# The Z gives a folder to this container where SELinux is on; elsewhere it does nothing.
+Volume=<folder with the settings>:/etc/acng:ro,Z
 # The packages: a folder of your choice, or a volume of Podman's own. They can be fetched again.
-Volume=<folder or name of a volume>:/var/cache/apt-cacher-ng
+Volume=<folder or name of a volume>:/var/cache/apt-cacher-ng:Z
 # The account that the folders belong to. Without this line it is 3142.
 #User=<number>:<number>
 HealthCmd=/usr/local/bin/healthcheck

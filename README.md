@@ -2,29 +2,45 @@
 
 **Kind:** README  
 **Audience:** Anyone who runs several Linux machines  
-**Last updated:** 2026-12-28
+**Last updated:** 2026-12-29
 
 [apt-cacher-ng](https://www.unix-ag.uni-kl.de/~bloch/acng/) is a cache for Linux packages: many machines ask it, and it fetches each package from the internet only once. This repository makes a ready-to-run container image of it. The image knows no particular network; every setting comes from whoever runs it.
 
-**It isn't published yet.** What is here builds and passes its tests; publishing starts when the build runs on GitHub ([issue 1](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng/issues/1)).
+**Where the image is:** in the container registry of this GitHub organization, as `ghcr.io/grumpylab/apt-cacher-ng`. A new one comes every week and after each change here, once it has passed its tests and a scan ([decisions](#decisions)).
+
+**If you get error 404 or "unauthorized",** the repository or the image isn't public yet. Members of the organization can use both meanwhile: `podman login ghcr.io` with their GitHub name and a token that may read packages, and the two example files from a checkout of this repository. With a checkout you can also [build it yourself](#build-and-test-it).
 
 ## Run it
 
 Everything it needs from you lies in one folder: the list of repositories, and who may use it. The packages go into a second one. Both are yours to choose; `./config` and `./cache` here are only examples. Podman, as root:
 
 ```bash
-mkdir -m 0755 config && install -d -o 3142 -g 3142 -m 0700 cache
+image=ghcr.io/grumpylab/apt-cacher-ng:TAG@DIGEST   # put in both; how to find them is below
+
+install -d -m 0755 config && install -d -o 3142 -g 3142 -m 0700 cache
 for file in upstreams.conf settings; do
   curl -fsSLo config/$file https://raw.githubusercontent.com/grumpyLab/grumpyLab-container-apt-cacher-ng/main/examples/$file
 done
-# Now put your networks and the size into config/settings.
+chmod 0644 config/upstreams.conf config/settings
+```
+
+Put your networks and the size into `config/settings`, and then start it:
+
+```bash
 podman run -d --name apt-cacher-ng -p 3142:3142 \
   --read-only --cap-drop all --security-opt no-new-privileges \
   --tmpfs /run/acng:rw,size=64m,mode=0700,U --tmpfs /tmp \
-  -v ./config:/etc/acng:ro \
-  -v ./cache:/var/cache/apt-cacher-ng \
-  ghcr.io/grumpylab/apt-cacher-ng:<tag>@sha256:<digest>
+  -v ./config:/etc/acng:ro,Z \
+  -v ./cache:/var/cache/apt-cacher-ng:Z \
+  "$image"
+podman exec apt-cacher-ng healthcheck && echo well      # a few seconds later
 ```
+
+If the last line says something else than `well`, `podman logs apt-cacher-ng` has the reason.
+
+**The `Z`** gives the two folders to this container where SELinux is on (Fedora, Rocky Linux and their relatives). Without it the cache there stops with "isn't writable", whatever the rights of the folder say. Elsewhere it does nothing. Podman then marks everything in the folder, so name a folder that only the cache uses.
+
+**Tag and digest:** `podman search --list-tags --limit 1000 ghcr.io/grumpylab/apt-cacher-ng` lists the tags. Take the newest one with a date, such as `3.7.5-1-20261225.1`: the program's version, the day of the build and the build's number. Then `podman pull ghcr.io/grumpylab/apt-cacher-ng:TAG` and `podman image inspect --format '{{.Digest}}' ghcr.io/grumpylab/apt-cacher-ng:TAG` show its digest, `sha256:` and 64 characters. Both are also on [the image's page](https://github.com/orgs/grumpyLab/packages/container/package/apt-cacher-ng).
 
 To start it with the machine, take [`examples/apt-cacher-ng.container`](examples/apt-cacher-ng.container).
 
@@ -101,7 +117,7 @@ Debian and Ubuntu can also keep their own addresses and name the cache as their 
 - **How much space:** plan 15 to 20 GB for a few distributions (an estimate). Where the cache shares its disk with something else, set `ACNG_MAX_GB`. It is looked at every minute, so leave a few GB of room above it.
 - **Is that enough?** `podman exec apt-cacher-ng status` shows how full the cache is, how often it made room in the last 30 days, and how long before the deleted packages had been fetched. If that is only some days, the limit is too small. The daily clean-up writes the first line to the container's log.
 - **When the cache is larger than that,** the packages go that nobody has fetched for the longest time, until it is a tenth smaller.
-- **When a package was fetched** the cache notes itself, once a minute, as the file's access time. So it also works on a disk or on network storage that doesn't note reads. After a restart the fetches of the last minute before it are missing.
+- **When a package was fetched** the cache notes itself, once a minute, as the file's access time. So it also works on a disk that doesn't note reads (mounted with `noatime`), and on network storage. After a restart the fetches of the last minute before it are missing.
 - **When the disk runs full,** the cache makes room within a minute: below 5 % free (at most 1 GiB) it deletes the packages that nobody has fetched for the longest time, until twice that is free. This also holds with `ACNG_MAX_GB`. If something else fills the disk, that empties the cache and doesn't help; then the health check fails.
 - **What clients see until then:** a download that breaks off, then error 500 for everything new. Nobody got a damaged package that looked complete, and what is in the cache is still served. Tried with a volume of 80 MB.
 - **The log** is in memory, in `/run/acng/log`. From 8 MB on it is cut to its last megabyte.
