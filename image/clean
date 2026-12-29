@@ -4,6 +4,8 @@
 # The start script runs it daily; by hand:
 #   podman exec <container> clean
 # With --quick it does only the last three, which the start script asks for every minute.
+#
+# What is read from "< <(...)" here is waited for afterwards, or a dead entry can stay in the container (watch-storage).
 set -euo pipefail
 CACHE=/var/cache/apt-cacher-ng
 LOGS=/run/acng/log
@@ -44,6 +46,7 @@ note_fetches() {
     $1 + 0 >= since + 0 && $2 == "O" && $5 ~ /^[A-Za-z0-9][A-Za-z0-9._+~:%\/-]*[.](deb|udeb|ddeb|rpm|drpm)$/ && $5 !~ /[.][.]/ {last[$5] = $1}
     $1 + 0 > newest + 0 {newest = $1}
     END {for (path in last) print last[path], path; if (newest) print newest > "'"$NOTED"'.new"}' "$log")
+  wait "$!" || true
   [[ ! -e "$NOTED.new" ]] || mv "$NOTED.new" "$NOTED"
 }
 
@@ -58,7 +61,7 @@ make_room() {
     most=$((ACNG_MAX_GB * 1024 ** 3))
     if ((held > most)); then missing=$((held - most * 9 / 10)) why="the cache was larger than $ACNG_MAX_GB GB"; fi
   fi
-  read -r size free < <(df -B1 --output=size,avail "$CACHE" | tail -1)
+  read -r size free <<< "$(df -B1 --output=size,avail "$CACHE" | tail -1)"
   least=$((size / 20 < 1024 ** 3 ? size / 20 : 1024 ** 3))
   if ((free < least && 2 * least - free > missing)); then missing=$((2 * least - free)) why="the disk was nearly full"; fi
   ((missing > 0)) || return 0
@@ -69,6 +72,7 @@ make_room() {
     newest="${at%.*}"
     count=$((count + 1))
   done < <(find "$CACHE" -xdev -type f -regextype posix-extended -regex '.*[.](deb|udeb|ddeb|rpm|drpm)' -printf '%A@ %b %p\0' | sort -zn)
+  wait "$!" || true  # it ends early when there is room enough
   # Something else fills the folder or the disk. That is no sign of a limit that is too small, so it isn't recorded; and
   # the start script asks every minute, so only the daily run says it.
   if ((count == 0)); then

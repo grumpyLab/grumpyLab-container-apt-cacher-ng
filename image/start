@@ -22,7 +22,10 @@ stop() { echo "start: $*" >&2; exit 64; }
 
 # Read as text, never run: whoever writes the settings can set these four and nothing else.
 settings=/etc/acng/settings
-if [[ -e "$settings" ]]; then
+[[ -e "$settings" || ! -L "$settings" ]] || stop "$settings is a link that leads nowhere"
+if [[ ! -e "$settings" ]]; then
+  echo "start: there is no $settings, so only the environment counts" >&2
+else
   [[ -f "$settings" && -r "$settings" ]] || stop "$settings can't be read by account $(id -u), or is no file"
   given=" " count=0
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -56,6 +59,7 @@ for network in ${ACNG_NETWORKS:-}; do
 done
 hour="${ACNG_CLEAN_HOUR:-4}"
 [[ "$hour" == never || "$hour" =~ ^(1?[0-9]|2[0-3])$ ]] || stop "ACNG_CLEAN_HOUR: '$hour' is no hour from 0 to 23, nor never"
+[[ -z "${ACNG_MAX_GB+given}" || -n "$ACNG_MAX_GB" ]] || stop "ACNG_MAX_GB is empty: give the size in whole GB, or leave the line out for no limit"
 [[ "${ACNG_MAX_GB:-0}" =~ ^(0|[1-9][0-9]{0,4})$ ]] || stop "ACNG_MAX_GB: '$ACNG_MAX_GB' is no whole number of GB"
 case "${ACNG_REPORT_PAGE:-}" in
   "" | 0) page="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n').html" ;;  # nobody can guess it; the clean-up needs one
@@ -117,6 +121,10 @@ echo "start: apt-cacher-ng $(cat /usr/share/apt-cacher-ng-version) serves $allow
     fi
   done
 ) &
+
+# What the health check reads. An old answer of an earlier start, in a /run/acng that outlived it, must not count.
+rm -f /run/acng/storage-says
+/usr/local/bin/watch-storage </dev/null &
 
 # In this script's place, so that a stop reaches the cache itself: with no-new-privileges, AppArmor keeps this
 # script from passing it on.

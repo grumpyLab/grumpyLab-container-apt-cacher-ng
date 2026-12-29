@@ -68,7 +68,7 @@ Both folders can lie on a share, also on one that gives root no rights (NFS with
 
 - **The folders belong to the cache's account.** They can be closed to everybody else (`0700`). The folder above them needs `0711`: Podman itself comes as root, which has no rights there, and has to find them.
 - **Is the share there?** Podman's unit for a quadlet waits for the mount, if the system knows it as one, and fails without it. Systemd doesn't try again by itself then. The image can't tell an empty share from the empty folder below a missing one, so whoever starts it has to look.
-- **While the share is silent,** clients get no answer, and the health check fails within its time limit and says why. When the share is back, the cache goes on; the program may start once more on the way.
+- **While the share is silent,** clients get no answer, and the health check fails after 45 seconds at most and says why. A slow share counts as well as long as it answers within about 25 seconds. When the share is back, the cache goes on; the program may start once more on the way.
 
 ## Point the machines at it
 
@@ -96,7 +96,8 @@ Debian and Ubuntu can also keep their own addresses and name the cache as their 
 
 ## Look after it
 
-- **Is it well?** `podman exec apt-cacher-ng healthcheck` asks the cache itself, and writes a small file into its storage. It fails when the disk is full, takes no write, or doesn't answer within a few seconds. It says nothing about the servers behind it.
+- **Is it well?** `podman exec apt-cacher-ng healthcheck` asks the cache itself, and reads what its storage said last. It fails when the disk is full, took no write, or hasn't answered for 45 seconds. It says nothing about the servers behind it.
+- **How the storage is asked:** a small program in the container (`watch-storage`) asks it every 20 seconds for its free space. On network storage that goes to the server each time. **Once an hour it also writes a small file,** `_image/alive`, which wakes the disks of a NAS; after a failed write it tries again every 20 seconds. So storage that still answers but takes no write any more is noticed within an hour, or at once with `podman exec apt-cacher-ng watch-storage --once`.
 - **How much space:** plan 15 to 20 GB for a few distributions (an estimate). Where the cache shares its disk with something else, set `ACNG_MAX_GB`. It is looked at every minute, so leave a few GB of room above it.
 - **Is that enough?** `podman exec apt-cacher-ng status` shows how full the cache is, how often it made room in the last 30 days, and how long before the deleted packages had been fetched. If that is only some days, the limit is too small. The daily clean-up writes the first line to the container's log.
 - **When the cache is larger than that,** the packages go that nobody has fetched for the longest time, until it is a tenth smaller.

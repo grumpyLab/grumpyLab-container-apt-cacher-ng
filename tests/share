@@ -16,6 +16,7 @@ exports=/etc/exports.d/acng-share.exports  # in a file, or the server forgets it
 store="$(mktemp -d -p /var/tmp acng-store.XXXX)" share="$(mktemp -d -p /mnt acng-share.XXXX)"
 # shellcheck disable=SC2329  # called by the trap
 cleanup() {
+  tc qdisc del dev lo root
   systemctl start nfs-server
   podman rm -f -t 5 "$name"
   podman network rm -f "$name"
@@ -53,17 +54,38 @@ start() {
 install_hello() { podman run --rm --network "$name" docker.io/library/debian:trixie-slim bash -euc '
   echo "deb http://10.231.4.2:3142/debian trixie main" > /etc/apt/sources.list; rm -rf /etc/apt/sources.list.d/*
   apt-get update -q; apt-get install -y -q --no-install-recommends hello'; }
+dead() { ps -o stat=,etime=,args= --ppid "$(podman inspect "$name" --format '{{.State.Pid}}')" | grep '^Z' | tr '\n' ';'; }
+no_dead() { local found; found="$(dead)"; if [[ -z "$found" ]]; then say ok "$1"; else say FAILED "$1: $found"; fi; }
 packages() { find "$store/apt-cacher-ng/cache" -name 'hello_*.deb' | wc -l; }
 
 check "it starts from its own folder alone, under account $account" start
+no_dead "the start leaves no dead entry"
 check "with the size from there" bash -c "podman exec $name status | grep -E '^size: .* of 2 GB'"
 check "a client installs through it" install_hello
+no_dead "nor does the client"
 check "and the package lies on the share" test "$(packages)" -gt 0
 check "all of it belongs to that account" bash -c "[ -z \"\$(find $store/apt-cacher-ng ! -uid $account -o ! -gid $account)\" ]"
 check "the clean-up runs there" podman exec "$name" clean
 
+# --- slow: every word to the server and back takes three seconds
+no_dead "so far there is no dead entry"
+if modprobe sch_netem 2>/dev/null && tc qdisc add dev lo root netem delay 1500ms 2>/dev/null; then
+  check "slow storage still takes a write" timeout 60 podman exec "$name" watch-storage --once
+  for time in 1 2 3 4 5 6 7 8; do  # two minutes: a helper that nobody waited for showed about once a minute
+    sleep 15
+    check "slow storage is well, time $time" timeout 8 podman exec "$name" healthcheck
+  done
+  tc qdisc del dev lo root
+  no_dead "and no check leaves a dead entry"
+else
+  echo "left out: slow storage, which needs tc and the kernel's sch_netem"
+fi
+
 # --- silent: the server is gone, and the mount waits for it
 systemctl stop nfs-server
+began=$SECONDS
+while podman exec "$name" healthcheck >/dev/null 2>&1 && ((SECONDS - began < 90)); do sleep 1; done
+if ((SECONDS - began <= 60)); then say ok "silence is noticed after $((SECONDS - began)) s"; else say FAILED "silence was noticed after $((SECONDS - began)) s"; fi
 for time in first second third; do
   began=$SECONDS
   check "while the storage is silent the health check fails and says why, the $time time" \
@@ -74,10 +96,17 @@ done
 check "and Podman hears it" bash -c "! timeout 60 podman healthcheck run $name"
 waiting="$(podman top "$name" args | grep -c '^df ')"
 if ((waiting <= 1)); then say ok "one process at most waits for the storage"; else say FAILED "$waiting processes wait for the storage"; fi
+no_dead "and none is left dead"
 systemctl start nfs-server
 for _ in {1..60}; do podman exec "$name" healthcheck >/dev/null 2>&1 && break; sleep 2; done
 check "it is well again when the storage is back" podman exec "$name" healthcheck
 check "and serves" install_hello
+systemctl stop nfs-server
+sleep 25  # the next question waits by now
+began=$SECONDS
+timeout 60 podman stop -t 10 "$name" >/dev/null 2>&1
+if [[ "$(podman inspect "$name" --format '{{.State.Running}}')" == false ]] && ((SECONDS - began < 20)); then say ok "it stops while the storage is silent, after $((SECONDS - began)) s"; else say FAILED "it didn't stop in $((SECONDS - began)) s"; fi
+systemctl start nfs-server
 
 # --- emptied, as disposable storage may be
 podman rm -f -t 10 "$name" >/dev/null

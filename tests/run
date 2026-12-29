@@ -102,6 +102,8 @@ if ((size > 500000 && size < 2000000)); then say ok "a long log is shortened"; e
 check "and the program goes on writing it" bash -c "$(declare -f client code); name=$name; code in $in /debian/dists/trixie/Release 200 && podman exec $name tail -n 3 /run/acng/log/apt-cacher.log | grep Release"
 check "the cache outlives the container" bash -c "podman rm -f -t 10 $name >/dev/null && podman run --rm -v $name:/c --user 0 --entrypoint find $image /c -name '*.deb' | grep -q ."
 check "without a network it serves only itself" cache "$name-default" --network "$name-in:ip=10.231.1.3"
+check "it says that it has no settings file" bash -c "podman logs $name-default 2>&1 | grep 'there is no /etc/acng/settings'"
+check "a program that takes no connection fails the health check in time" bash -c "began=\$SECONDS; podman run --rm --entrypoint bash --tmpfs /run/acng:rw,size=64m,mode=0700,U $image -c 'perl -MIO::Socket::INET -e \"\\\$one = IO::Socket::INET->new(LocalAddr => q(127.0.0.1), LocalPort => 3142, Listen => 1); sleep 30\" & sleep 1; healthcheck; [ \$? = 1 ]' && ((SECONDS - began < 15))"
 check "and nobody else" refused in 10.231.1.3
 check "a start without a list and with an open input doesn't hang" bash -c "sleep 30 | timeout 20 podman run --rm -i --name $name-open --entrypoint bash --tmpfs /run/acng:rw,size=64m,mode=0700,U $image -c 'start & for i in {1..20}; do healthcheck 2>/dev/null && exit 0; sleep 0.5; done; exit 1'"
 
@@ -138,10 +140,12 @@ check "it starts on a small disk" cache "$name-small" --network "$name-in:ip=10.
 check "it serves" code in 10.231.1.4 /debian/dists/trixie/InRelease 200
 for n in 1 2 3 4 5; do podman exec "$name-small" bash -c "head -c 12000000 /dev/zero > /var/cache/apt-cacher-ng/old$n.deb; touch -a -d '$n days ago' /var/cache/apt-cacher-ng/old$n.deb"; done
 podman exec "$name-small" bash -c 'cat /dev/zero > /var/cache/apt-cacher-ng/rest' 2>/dev/null
-check "a full disk fails the health check" bash -c "! podman exec $name-small healthcheck 2>&1 | grep 'disk is full' >/dev/null || exit 0; exit 1"
+podman exec "$name-small" watch-storage --once >/dev/null  # now, before the clean-up of the next minute
+check "a full disk fails the health check" bash -c "podman exec $name-small healthcheck 2>&1 | grep 'disk is full'"
 check "the clean-up makes room" podman exec "$name-small" clean --quick
 check "of the oldest packages only" podman exec "$name-small" bash -c 'cd /var/cache/apt-cacher-ng; ls; [ ! -e old5.deb ] && [ -e old1.deb ]'
-check "then it is well again" podman exec "$name-small" healthcheck
+check "then it is well again" podman exec "$name-small" bash -c 'watch-storage --once && healthcheck'
+check "one that takes no write fails it too" bash -c "mount -o remount,ro $small/cache; podman exec $name-small watch-storage --once; podman exec $name-small healthcheck 2>&1 | grep 'takes no write'; said=\$?; mount -o remount,rw $small/cache; podman exec $name-small watch-storage --once; exit \$said"
 check "and serves something new" code in 10.231.1.4 /debian/dists/trixie/Release 200
 # --- its own limit: 1 GB, with files that take their space without being written
 check "it starts with a limit" cache "$name-limit" -e ACNG_MAX_GB=1
@@ -224,13 +228,17 @@ export ACNG_MAX_GB=3#only ACNG_NETWORKS
 ACNG_MAX_GB=3\nACNG_MAX_GB=3#is there twice
 ACNG_NETWORKS=$(id)#is no IPv4 network
 ACNG_CLEAN_HOUR=25#is no hour
+ACNG_MAX_GB=#ACNG_MAX_GB is empty
 END
+rm -f "$own/config/settings"; ln -s /nowhere/settings "$own/config/settings"
+own_refused "a settings file that is a dead link" "leads nowhere" "${cache_there[@]}"
+rm -f "$own/config/settings"
 printf 'ACNG_MAX_GB=3\n' > "$own/config/settings"; chown 0:0 "$own/config/settings"; chmod 0600 "$own/config/settings"
 own_refused "a settings file that it can't read" "can't be read by account 60123" "${cache_there[@]}"
 
 started=$SECONDS; podman stop "$name-default" >/dev/null 2>&1
 if ((SECONDS - started < 5)) && [[ "$(podman inspect "$name-default" --format '{{.State.ExitCode}}')" == 0 ]]; then say ok "it stops at once"; else say FAILED "it took $((SECONDS - started)) s to stop"; fi
-for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_REPORT_PAGE=yes; do
+for wrong in ACNG_NETWORKS=0.0.0.0/0 ACNG_NETWORKS=lan ACNG_NETWORKS=192.0.2.5/24 ACNG_CLEAN_HOUR=25 ACNG_MAX_GB=1.5 ACNG_MAX_GB= ACNG_REPORT_PAGE=yes; do
   podman run --rm --read-only --tmpfs /run/acng:rw,size=64m,mode=0700,U -e "$wrong" "$image" >/dev/null 2>&1; code=$?
   if ((code == 64)); then say ok "$wrong is refused"; else say FAILED "$wrong ended with $code"; fi
 done

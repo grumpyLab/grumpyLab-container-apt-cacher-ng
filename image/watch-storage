@@ -1,0 +1,48 @@
+#!/bin/bash
+# Asks the cache's storage every 20 seconds whether it answers and has room, and now and then whether it takes a write. The
+# start script runs it beside the cache; the health check reads the answer in /run/acng/storage-says: the machine's running
+# time in seconds, which no clock change moves, and "well" or what is wrong.
+#
+# While the storage is silent, this waits for it with its one question, and the answer grows old. It asks again when the
+# storage is back, and ends with the container.
+#
+# By hand, to have an answer at once, with a write (it waits as long as the storage is silent):
+#   podman exec <container> watch-storage --once
+set -uo pipefail
+CACHE=/var/cache/apt-cacher-ng
+SAYS=/run/acng/storage-says
+EVERY=20
+# "df" goes to the server each time on network storage, and wakes no disk there. A write does, so it comes once an hour, and
+# again each time after one that failed.
+WRITE_EVERY=3600
+uptime() { local now; read -r now _ < /proc/uptime; echo "${now%.*}"; }
+
+question() {
+  local size free least
+  # Not from "< <(...)": nobody waits for such a helper, and on slow storage it outlives this one. The cache, the container's
+  # first process, then inherits it and collects it never, so each would stay as a dead entry.
+  read -r size free <<< "$(df -B1 --output=size,avail "$CACHE" 2>/dev/null | tail -1)"
+  [[ "${size:-}" =~ ^[0-9]+$ && "${free:-}" =~ ^[0-9]+$ ]] || { echo "the cache's storage is gone"; return; }
+  # 1 %, or 200 MiB if that is less. The start script makes room long before that, if packages are what fills the disk.
+  least=$((size / 100 < 200 * 1024 ** 2 ? size / 100 : 200 * 1024 ** 2))
+  ((free >= least)) || { echo "the cache's disk is full ($((free / 1024 ** 2)) MiB free)"; return; }
+  if [[ "$1" == write ]]; then
+    # Written through to the storage, not only into this machine's memory.
+    { mkdir -p "$CACHE/_image" && date +%s > "$CACHE/_image/alive" && sync "$CACHE/_image/alive"; } 2>/dev/null \
+      || { echo "the cache's storage takes no write"; return; }
+  fi
+  echo well
+}
+
+written=""
+while :; do
+  now="$(uptime)" how=read
+  [[ -n "$written" ]] && ((now - written < WRITE_EVERY)) || how=write
+  answer="$(question "$how")"
+  now="$(uptime)"
+  if [[ "$answer" != well ]]; then written=""; elif [[ "$how" == write ]]; then written="$now"; fi
+  # Whole or not at all, for whoever reads it in this moment. Its memory may be full, with a log: then the next round.
+  { printf '%s\n%s\n' "$now" "$answer" > "$SAYS.$$" && mv "$SAYS.$$" "$SAYS"; } 2>/dev/null
+  if [[ "${1:-}" == --once ]]; then echo "$answer"; [[ "$answer" == well ]]; exit; fi
+  sleep "$EVERY"
+done
