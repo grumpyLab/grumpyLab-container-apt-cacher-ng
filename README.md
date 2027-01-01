@@ -2,13 +2,13 @@
 
 **Kind:** README  
 **Audience:** Anyone who runs several Linux machines  
-**Last updated:** 2026-12-29
+**Last updated:** 2027-01-01
 
 [apt-cacher-ng](https://www.unix-ag.uni-kl.de/~bloch/acng/) is a cache for Linux packages: many machines ask it, and it fetches each package from the internet only once. This repository makes a ready-to-run container image of it. The image knows no particular network; every setting comes from whoever runs it.
 
 **Where the image is:** in the container registry of this GitHub organization, as `ghcr.io/grumpylab/apt-cacher-ng`. A new one comes every week and after each change here, once it has passed its tests and a scan ([decisions](#decisions)).
 
-**If you get error 404 or "unauthorized",** the repository or the image isn't public yet. Members of the organization can use both meanwhile: `podman login ghcr.io` with their GitHub name and a token that may read packages, and the two example files from a checkout of this repository. With a checkout you can also [build it yourself](#build-and-test-it).
+**If pulling it ends with "unauthorized" or error 404,** the image isn't public yet: that is a step of its own ([decisions](#decisions)). You can [build it yourself](#build-and-test-it) meanwhile.
 
 ## Run it
 
@@ -40,7 +40,7 @@ The last line waits until the cache answers, for some seconds. If it doesn't say
 
 **The `Z`** gives the two folders to this container where SELinux is on (Fedora, Rocky Linux and their relatives). Without it the cache there stops with "isn't writable", whatever the rights of the folder say. Elsewhere it does nothing. Podman then marks everything in the folder, so name a folder that only the cache uses.
 
-**Tag and digest:** `podman search --list-tags --limit 1000 ghcr.io/grumpylab/apt-cacher-ng` lists the tags. Take the newest one with a date, such as `3.7.5-1-20261225.1`: the program's version, the day of the build and the build's number. Then `podman pull ghcr.io/grumpylab/apt-cacher-ng:TAG` and `podman image inspect --format '{{.Digest}}' ghcr.io/grumpylab/apt-cacher-ng:TAG` show its digest, `sha256:` and 64 characters. Both are also on [the image's page](https://github.com/orgs/grumpyLab/packages/container/package/apt-cacher-ng).
+**Tag and digest:** `podman search --list-tags --limit 1000 ghcr.io/grumpylab/apt-cacher-ng` lists the tags. Take the newest one with a date, in the form `1.2.3-4-20300115.67` (an invented one): the program's version, the day of the build and the build's number. Then `podman pull ghcr.io/grumpylab/apt-cacher-ng:TAG` and `podman image inspect --format '{{.Digest}}' ghcr.io/grumpylab/apt-cacher-ng:TAG` show its digest, `sha256:` and 64 characters. Both are also on [the image's page](https://github.com/orgs/grumpyLab/packages/container/package/apt-cacher-ng).
 
 To start it with the machine, take [`examples/apt-cacher-ng.container`](examples/apt-cacher-ng.container).
 
@@ -95,11 +95,12 @@ Both folders can lie on a share, also on one that gives root no rights (NFS with
 | Debian | `deb http://cache.example.net:3142/debian trixie main` and `deb http://cache.example.net:3142/debian-security trixie-security main` |
 | Ubuntu | `deb http://cache.example.net:3142/ubuntu noble main universe` and `deb http://cache.example.net:3142/ubuntu-security noble-security main universe` |
 | Rocky Linux | `baseurl=http://cache.example.net:3142/rocky/$releasever/BaseOS/$basearch/os/` in the file under `/etc/yum.repos.d`, and no `mirrorlist` line |
-| Proxmox VE | `deb http://cache.example.net:3142/proxmox/pve trixie pve-no-subscription` |
+| Proxmox VE | `deb [signed-by=/usr/share/keyrings/proxmox-archive-keyring.gpg] http://cache.example.net:3142/proxmox/pve trixie pve-no-subscription` |
 
 Debian and Ubuntu can also keep their own addresses and name the cache as their proxy, as long as these start with `http://`: `Acquire::http::Proxy "http://cache.example.net:3142";` in a file under `/etc/apt/apt.conf.d`.
 
 - **The packages stay signed.** Each machine still checks its distribution's signature, so a cache can't slip in a package of its own.
+- **Proxmox VE's key has to be named.** On Proxmox VE 9 it is in the file above, which [Proxmox's own entry](https://pve.proxmox.com/wiki/Package_Repositories) names too. Take that entry out, or change its `URIs` to the cache's address instead of adding the line. The tests use such a line with Debian 13 and the key from Proxmox's server; it wasn't tried on a machine with Proxmox VE.
 - **Rocky Linux's mirror lists don't work with it.** They send each machine to another server, by an address that no list names. With `baseurl` everything comes through the cache.
 - **Repositories that exist only over https** work: the machine asks the cache over http, and the cache fetches over https. Write `https://` in the second half of the line.
 
@@ -123,7 +124,7 @@ Debian and Ubuntu can also keep their own addresses and name the cache as their 
 - **The log** is in memory, in `/run/acng/log`. From 8 MB on it is cut to its last megabyte.
 - **Error 503 "Cannot allocate memory"** means that a server's name couldn't be looked up: the name server didn't answer. The next request asks again. If it goes on for two minutes, now as 503 and now as 500, although the name server is well: it sent a DNS cookie (RFC 7873) in one answer and none in the next, as some forwarders with a memory do. The library for look-ups (c-ares 1.34) then drops every answer without one, against forgery, and starts anew after two minutes. No setting of the cache changes that; let the container ask another name server (`--dns`). Leave `DnsCacheSeconds` at the image's `0`: with a memory of its own, apt-cacher-ng 3.7.5 can refuse that server until it is started again.
 - **Clean it now:** `podman exec apt-cacher-ng clean`. By itself it does that once a day: files that no package list names any more go.
-- **Go back to an older image:** start the container with the older tag and digest. The cache can stay; if in doubt, empty its folder or volume, and everything is fetched again. An image from before 2026-12-28 doesn't know the file `settings`: give it the same as variables.
+- **Go back to an older image:** start the container with the older tag and digest. The cache can stay; if in doubt, empty its folder or volume, and everything is fetched again. The first image that knows the file `settings` is `3.7.5-1-20261229.19`. An older one ignores the file and then serves only itself: give it the same as variables.
 - **Has the weekly build stopped?** The tag has the day of the build. When the newest one is older than two weeks, something is wrong: the scan found a serious hole that has a fix, a test failed, or GitHub switched the schedule off, which it does in a public repository after 60 days without activity. The Actions page says which, and has the button that switches it on again.
 
 ## Build and test it
@@ -147,7 +148,7 @@ It is built for `amd64`.
 | Rights | It runs without root rights |
 | Updates | It is rebuilt every week by itself |
 | When a build is published | Only if a scan finds no serious known hole that already has a fix. Otherwise the last good image stays |
-| Who sees it | The repository is private until the maintainer makes it public. Making the image public is a second step of its own |
+| Who sees it | The maintainer makes the repository public, and the image in a second step of its own |
 
 All were decided by the maintainer on 2026-12-25.
 
