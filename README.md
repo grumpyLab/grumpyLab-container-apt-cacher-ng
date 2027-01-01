@@ -38,9 +38,9 @@ for _ in {1..20}; do podman exec apt-cacher-ng healthcheck 2>/dev/null && echo w
 
 The last line waits until the cache answers, for some seconds. If it doesn't say `well`, `podman logs apt-cacher-ng` has the reason.
 
-**The `Z`** gives the two folders to this container where SELinux is on (Fedora, Rocky Linux and their relatives). Without it the cache there stops with "isn't writable", whatever the rights of the folder say. Elsewhere it does nothing. Podman then marks everything in the folder, so name a folder that only the cache uses.
+**The `Z`** gives the two folders to this container where SELinux is on (Fedora, Rocky Linux, and their relatives). Without it the cache there stops with "isn't writable", whatever the rights of the folder say. Elsewhere it does nothing. Podman then marks everything in the folder, so name a folder that only the cache uses.
 
-**Tag and digest:** `podman search --list-tags --limit 1000 ghcr.io/grumpylab/apt-cacher-ng` lists the tags. Take the newest one with a date, in the form `1.2.3-4-20300115.67` (an invented one): the program's version, the day of the build and the build's number. Then `podman pull ghcr.io/grumpylab/apt-cacher-ng:TAG` and `podman image inspect --format '{{.Digest}}' ghcr.io/grumpylab/apt-cacher-ng:TAG` show its digest, `sha256:` and 64 characters. Both are also on [the image's page](https://github.com/orgs/grumpyLab/packages/container/package/apt-cacher-ng).
+**Tag and digest:** `podman search --list-tags --limit 1000 ghcr.io/grumpylab/apt-cacher-ng` lists the tags. Take the newest one with a date, in the form `1.2.3-4-20300115.67` (an invented one): the program's version, the day of the build, and the build's number. Then `podman pull ghcr.io/grumpylab/apt-cacher-ng:TAG` and `podman image inspect --format '{{.Digest}}' ghcr.io/grumpylab/apt-cacher-ng:TAG` show its digest, `sha256:` and 64 characters. Both are also on [the image's page](https://github.com/orgs/grumpyLab/packages/container/package/apt-cacher-ng).
 
 To start it with the machine, take [`examples/apt-cacher-ng.container`](examples/apt-cacher-ng.container).
 
@@ -131,7 +131,7 @@ Debian and Ubuntu can also keep their own addresses and name the cache as their 
 
 ```bash
 sudo podman build --format docker -t localhost/acng:new image
-sudo tests/run localhost/acng:new      # with real Debian, Ubuntu and Rocky Linux clients, and Proxmox VE's packages
+sudo tests/run localhost/acng:new      # with real Debian, Ubuntu, and Rocky Linux clients, and Proxmox VE's packages
 sudo tests/scan localhost/acng:new     # fails on a serious known hole that already has a fix
 ```
 
